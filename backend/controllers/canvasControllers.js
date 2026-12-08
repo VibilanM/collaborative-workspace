@@ -1,0 +1,39 @@
+import mongoose from "mongoose";
+import Document from "../models/document.model.js";
+
+export async function saveCanvas(req, res) {
+    const { id } = req.params;
+
+    if (!mongoose.isValidObjectId(id)) {
+        return res.status(400).json({
+            error: "Invalid document ID"
+        });
+    }
+
+    const document = await Document.findOneAndUpdate(
+        {
+            _id: id, 
+            ownerId: req.user.id
+        },
+        {
+            $set: {
+                canvas: req.body
+            }
+        },
+        {
+            new: true,
+            runValidators: true
+        }
+    ).select("_id title canvas updatedAt");
+
+    if (!document) {
+        return res.status(400).json({
+            error: "Document not found"
+        });
+    }
+
+    return res.status(200).json({
+        message: "Canvas saved",
+        document: document
+    });
+}
