@@ -1,5 +1,21 @@
 import mongoose from "mongoose";
 
+const canvasSchema = new mongoose.Schema(
+    {
+        version: {
+            type: Number,
+            default: 1
+        },
+        shapes: {
+            types: [mongoose.Schema.Types.Mixes],
+            default: []
+        }
+    },
+    {
+        _id: false
+    }
+);
+
 const documentSchema = new mongoose.Schema(
     {
         title: {
@@ -14,6 +30,10 @@ const documentSchema = new mongoose.Schema(
             required: true,
             immutable: true,
             index: true
+        },
+        canvas: {
+            type: canvasSchema,
+            default: () => ({})
         }
     },
     {
