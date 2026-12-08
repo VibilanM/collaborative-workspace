@@ -3,6 +3,7 @@ import healthRoutes from "./routes/healthRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
 import { mockAuth } from "./middleware/mockAuth.middleware.js";
 import errorHandler from "./middleware/error.middleware.js";
+import canvasRoutes from "./router/canvasRoutes.js";
 
 const app = express();
 
@@ -11,6 +12,8 @@ app.use(express.json());
 app.use("/health", healthRoutes);
 
 app.use("/documents", mockAuth, documentRoutes);
+
+app.use("/documents", mockAuth, canvasRoutes);
 
 app.use((req, res) => {
     res.status(404).json({
