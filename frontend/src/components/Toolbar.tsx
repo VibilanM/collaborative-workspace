@@ -31,6 +31,9 @@ interface ToolbarProps {
   onImportJson: (file: File) => void;
   isDevMode: boolean;
   onToggleDevPreview?: () => void;
+  documentTitle?: string;
+  saveStatus: "loading" | "saved" | "saving" | "failed";
+  saveMessage?: string;
 }
 
 export function Toolbar({
@@ -44,6 +47,9 @@ export function Toolbar({
   onImportJson,
   isDevMode,
   onToggleDevPreview,
+  documentTitle,
+  saveStatus,
+  saveMessage,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -76,7 +82,7 @@ export function Toolbar({
 
   return (
     <>
-      {/* Top Left Menu Button & Dropdown */}
+      {/* Top Left Menu Button, Document Title & Save Status */}
       <div className="top-left-panel" ref={menuRef}>
         <button
           className={`menu-btn ${menuOpen ? "active" : ""}`}
@@ -86,6 +92,23 @@ export function Toolbar({
         >
           <Menu size={20} />
         </button>
+
+        <div className="workspace-doc-meta">
+          {documentTitle && (
+            <span className="document-title" title={documentTitle}>
+              {documentTitle}
+            </span>
+          )}
+          <div
+            className={`save-status save-status-${saveStatus}`}
+            title={saveMessage || undefined}
+          >
+            {saveStatus === "loading" && "Loading document..."}
+            {saveStatus === "saving" && "Saving..."}
+            {saveStatus === "saved" && "All changes saved"}
+            {saveStatus === "failed" && "Save failed ⚠️"}
+          </div>
+        </div>
 
         {menuOpen && (
           <div className="dropdown-menu">

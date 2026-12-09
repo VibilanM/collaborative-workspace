@@ -1,4 +1,5 @@
 import express from "express";
+import cors from "cors";
 import healthRoutes from "./routes/healthRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
 import { mockAuth } from "./middleware/mockAuth.middleware.js";
@@ -7,6 +8,9 @@ import canvasRoutes from "./routes/canvasRoutes.js";
 
 const app = express();
 
+app.use(cors({
+    origin: "http://localhost:5173"
+}));
 app.use(express.json());
 
 app.use("/health", healthRoutes);

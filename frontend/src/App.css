@@ -82,6 +82,46 @@ body {
   top: 12px;
   left: 16px;
   z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.workspace-doc-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--panel-shadow);
+  height: 40px;
+  padding: 0 4px 0 12px;
+}
+
+.document-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.save-status {
+  font-size: 13px;
+  color: #687386;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+
+.save-status-failed {
+  color: var(--danger-color);
+}
+
+.save-status-saving {
+  color: var(--accent-color);
 }
 
 .menu-btn {

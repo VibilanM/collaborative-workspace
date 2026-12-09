@@ -19,6 +19,7 @@ import {
   isValidDocument,
 } from "./utils/math";
 import { renderCanvas } from "./utils/renderer";
+import { fetchDocument, saveCanvas } from "./api/documents";
 import { Toolbar } from "./components/Toolbar";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
@@ -38,6 +39,23 @@ export default function App() {
   });
 
   const isDevMode = previewMode === "DEV";
+
+  const documentId = new URLSearchParams(
+    window.location.search
+  ).get("documentId");
+
+  const [loaded, setLoaded] = useState(false);
+  const [documentTitle, setDocumentTitle] = useState("");
+  const [saveStatus, setSaveStatus] = useState<
+    "loading" | "saved" | "saving" | "failed"
+  >(() => (documentId ? "loading" : "failed"));
+  const [message, setMessage] = useState(() =>
+    documentId ? "" : "Missing document ID in URL."
+  );
+
+  const saveQueue = useRef<Promise<void>>(Promise.resolve());
+  const revision = useRef(0);
+  const skipNextAutosaveRef = useRef(false);
 
   // Whiteboard Canvas State
   const [shapes, setShapes] = useState<Shape[]>([]);
@@ -217,6 +235,99 @@ export default function App() {
       });
     }
   }, [triggerRender]);
+
+  // 8. Load document when workspace opens
+  useEffect(() => {
+    if (!documentId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function load() {
+      try {
+        const result = await fetchDocument(documentId!);
+
+        if (cancelled) return;
+
+        const loadedShapes: Shape[] = result.canvas?.shapes ?? [];
+        skipNextAutosaveRef.current = true;
+        setShapes(loadedShapes);
+        setHistory([loadedShapes]);
+        setHistoryIndex(0);
+        setSelectedId(null);
+        setDocumentTitle(result.title || "");
+        setLoaded(true);
+        setSaveStatus("saved");
+        setMessage("");
+      } catch (error) {
+        if (cancelled) return;
+
+        setSaveStatus("failed");
+        setMessage("Could not load the document.");
+        console.error(error);
+      }
+    }
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [documentId]);
+
+  // 9. Debounced autosave (800ms) with ordered promise queue
+  useEffect(() => {
+    if (!loaded || !documentId) return;
+
+    if (skipNextAutosaveRef.current) {
+      skipNextAutosaveRef.current = false;
+      return;
+    }
+
+    const currentRevision = ++revision.current;
+
+    queueMicrotask(() => {
+      if (currentRevision === revision.current) {
+        setSaveStatus("saving");
+      }
+    });
+
+    const timer = setTimeout(() => {
+      const canvas: CanvasDocument = {
+        version: 1,
+        shapes,
+      };
+
+      saveQueue.current = saveQueue.current
+        .catch(() => {
+          // Allow a later save even if an earlier one failed.
+        })
+        .then(async () => {
+          if (currentRevision !== revision.current) {
+            return;
+          }
+
+          try {
+            await saveCanvas(documentId, canvas);
+
+            if (currentRevision === revision.current) {
+              setSaveStatus("saved");
+              setMessage("");
+            }
+          } catch (error) {
+            console.error("Autosave failed:", error);
+
+            if (currentRevision === revision.current) {
+              setSaveStatus("failed");
+              setMessage("Save failed. Your changes may not be saved.");
+            }
+          }
+        });
+    }, 800);
+
+    return () => clearTimeout(timer);
+  }, [shapes, loaded, documentId]);
 
   // Save in-place text shape
   const handleSaveText = useCallback(
@@ -970,6 +1081,9 @@ export default function App() {
         onToggleDevPreview={() =>
           setPreviewMode((prev) => (prev === "DEV" ? "PROD" : "DEV"))
         }
+        documentTitle={documentTitle}
+        saveStatus={saveStatus}
+        saveMessage={message}
       />
 
       {/* Left Properties Panel (when a shape or active styling tool is selected) */}
