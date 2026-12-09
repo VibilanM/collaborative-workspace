@@ -3,7 +3,7 @@ import healthRoutes from "./routes/healthRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
 import { mockAuth } from "./middleware/mockAuth.middleware.js";
 import errorHandler from "./middleware/error.middleware.js";
-import canvasRoutes from "./router/canvasRoutes.js";
+import canvasRoutes from "./routes/canvasRoutes.js";
 
 const app = express();
 

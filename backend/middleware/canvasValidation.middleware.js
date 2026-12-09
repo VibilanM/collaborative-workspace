@@ -23,7 +23,7 @@ function validateShape(shape) {
         );
     }
 
-    if (shape.type === "cirlce") {
+    if (shape.type === "circle") {
         return (
             isNumber(shape.x) &&
             isNumber(shape.y) &&
@@ -70,7 +70,7 @@ export function validateCanvas(req, res, next) {
     for (const shape of canvas.shapes) {
         if (!validateShape(shape)) {
             return res.status(400).json({
-                error: "Inavlid shape data"
+                error: "Invalid shape data"
             });
         }
 

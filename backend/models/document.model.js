@@ -7,7 +7,7 @@ const canvasSchema = new mongoose.Schema(
             default: 1
         },
         shapes: {
-            types: [mongoose.Schema.Types.Mixes],
+            type: [mongoose.Schema.Types.Mixed],
             default: []
         }
     },
