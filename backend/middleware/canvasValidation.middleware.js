@@ -12,7 +12,7 @@ function validateShape(shape) {
         return false;
     }
 
-    if (shape.type === "rectangle") {
+    if (shape.type === "rectangle" || shape.type === "diamond") {
         return (
             isNumber(shape.x) &&
             isNumber(shape.y) &&
@@ -32,12 +32,29 @@ function validateShape(shape) {
         );
     }
 
-    if (shape.type === "line") {
+    if (shape.type === "line" || shape.type === "arrow") {
         return (
             isNumber(shape.x1) &&
             isNumber(shape.x2) &&
             isNumber(shape.y1) &&
             isNumber(shape.y2)
+        );
+    }
+
+    if (shape.type === "freedraw") {
+        return (
+            Array.isArray(shape.points) &&
+            shape.points.every(
+                (pt) => Array.isArray(pt) && pt.length >= 2 && isNumber(pt[0]) && isNumber(pt[1])
+            )
+        );
+    }
+
+    if (shape.type === "text") {
+        return (
+            isNumber(shape.x) &&
+            isNumber(shape.y) &&
+            typeof shape.text === "string"
         );
     }
 

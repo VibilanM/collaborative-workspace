@@ -17,9 +17,15 @@ import {
   moveShape,
   resizeShape,
   isValidDocument,
+  normalizeShapes,
 } from "./utils/math";
 import { renderCanvas } from "./utils/renderer";
-import { fetchDocument, saveCanvas } from "./api/documents";
+import {
+  listDocuments,
+  createDocument,
+  fetchDocument,
+  saveCanvas,
+} from "./api/documents";
 import { Toolbar } from "./components/Toolbar";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
@@ -40,22 +46,21 @@ export default function App() {
 
   const isDevMode = previewMode === "DEV";
 
-  const documentId = new URLSearchParams(
-    window.location.search
-  ).get("documentId");
+  const [documentId, setDocumentId] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("documentId")
+  );
 
   const [loaded, setLoaded] = useState(false);
   const [documentTitle, setDocumentTitle] = useState("");
   const [saveStatus, setSaveStatus] = useState<
     "loading" | "saved" | "saving" | "failed"
-  >(() => (documentId ? "loading" : "failed"));
-  const [message, setMessage] = useState(() =>
-    documentId ? "" : "Missing document ID in URL."
-  );
+  >("loading");
+  const [message, setMessage] = useState("");
 
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const revision = useRef(0);
   const skipNextAutosaveRef = useRef(false);
+  const loadedDocIdRef = useRef<string | null>(null);
 
   // Whiteboard Canvas State
   const [shapes, setShapes] = useState<Shape[]>([]);
@@ -236,9 +241,9 @@ export default function App() {
     }
   }, [triggerRender]);
 
-  // 8. Load document when workspace opens
+  // 8. Load document when workspace opens (or pick/create one if URL has no documentId)
   useEffect(() => {
-    if (!documentId) {
+    if (documentId && loadedDocIdRef.current === documentId) {
       return;
     }
 
@@ -246,17 +251,42 @@ export default function App() {
 
     async function load() {
       try {
-        const result = await fetchDocument(documentId!);
+        let targetId = documentId;
+        let result;
+
+        if (targetId) {
+          result = await fetchDocument(targetId);
+        } else {
+          const existingDocs = await listDocuments();
+          if (cancelled) return;
+
+          if (Array.isArray(existingDocs) && existingDocs.length > 0) {
+            result = existingDocs[0];
+          } else {
+            result = await createDocument("Untitled Whiteboard");
+          }
+
+          if (cancelled) return;
+          targetId = result._id;
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set("documentId", targetId!);
+          window.history.replaceState(null, "", nextUrl.toString());
+        }
 
         if (cancelled) return;
 
-        const loadedShapes: Shape[] = result.canvas?.shapes ?? [];
+        loadedDocIdRef.current = targetId;
+        if (!documentId && targetId) {
+          setDocumentId(targetId);
+        }
+
+        const loadedShapes: Shape[] = normalizeShapes(result.canvas?.shapes ?? []);
         skipNextAutosaveRef.current = true;
         setShapes(loadedShapes);
         setHistory([loadedShapes]);
         setHistoryIndex(0);
         setSelectedId(null);
-        setDocumentTitle(result.title || "");
+        setDocumentTitle(result.title || "Untitled Whiteboard");
         setLoaded(true);
         setSaveStatus("saved");
         setMessage("");
@@ -1019,9 +1049,10 @@ export default function App() {
       if (!isValidDocument(parsed)) {
         throw new Error("Invalid whiteboard document format.");
       }
-      setShapes(parsed.shapes);
+      const normalized = normalizeShapes(parsed.shapes);
+      setShapes(normalized);
       setSelectedId(null);
-      pushHistory(parsed.shapes);
+      pushHistory(normalized);
       if (parsed.appState?.viewBackgroundColor) {
         setCanvasBg(parsed.appState.viewBackgroundColor);
       }
@@ -1049,9 +1080,10 @@ export default function App() {
       if (!isValidDocument(parsed)) {
         throw new Error("Invalid whiteboard format: check version & shapes.");
       }
-      setShapes(parsed.shapes);
+      const normalized = normalizeShapes(parsed.shapes);
+      setShapes(normalized);
       setSelectedId(null);
-      pushHistory(parsed.shapes);
+      pushHistory(normalized);
       setManualStatusMessage("Applied JSON to whiteboard successfully.");
     } catch (err) {
       setManualStatusMessage(

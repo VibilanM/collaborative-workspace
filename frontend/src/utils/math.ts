@@ -13,6 +13,51 @@ export function createSeed(): number {
   return Math.floor(Math.random() * 2147483647);
 }
 
+/** Deterministic positive seed from a shape ID for minimal shapes loaded from backend. */
+function seedFromId(id: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash) || 1;
+}
+
+export const BASE_SHAPE_DEFAULTS = {
+  strokeColor: "#f8fafc",
+  backgroundColor: "transparent",
+  fillStyle: "hachure" as const,
+  strokeWidth: 2,
+  strokeStyle: "solid" as const,
+  roughness: 1,
+  opacity: 100,
+};
+
+/**
+ * Hydrates a shape returned by the backend with base rendering parameters
+ * for any fields the backend schema does not explicitly provide.
+ */
+export function normalizeShape(shape: Shape): Shape {
+  const base = {
+    ...BASE_SHAPE_DEFAULTS,
+    seed: shape.seed ?? seedFromId(shape.id),
+    ...shape,
+  };
+
+  if (base.type === "text") {
+    return {
+      ...base,
+      fontSize: base.fontSize ?? 22,
+    };
+  }
+
+  return base;
+}
+
+export function normalizeShapes(shapes: Shape[]): Shape[] {
+  return shapes.map(normalizeShape);
+}
+
 export function getShapeBounds(shape: Shape): BoundingBox {
   switch (shape.type) {
     case "rectangle":
@@ -267,6 +312,15 @@ export function resizeShape(
       if (handle.includes("n")) {
         y += dy;
         height -= dy;
+      }
+
+      if (width < 0) {
+        x += width;
+        width = Math.abs(width);
+      }
+      if (height < 0) {
+        y += height;
+        height = Math.abs(height);
       }
 
       return { ...shape, x, y, width, height };

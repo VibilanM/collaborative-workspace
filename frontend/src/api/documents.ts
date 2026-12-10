@@ -7,6 +7,36 @@ const headers = {
     "x-user-id": "user-123",
 };
 
+export async function listDocuments() {
+    const response = await fetch(
+        `${API_URL}/documents`,
+        { headers }
+    );
+
+    if (!response.ok) {
+        throw new Error(`Failed to list documents: ${response.status}`);
+    }
+
+    return response.json();
+}
+
+export async function createDocument(title: string) {
+    const response = await fetch(
+        `${API_URL}/documents`,
+        {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ title }),
+        }
+    );
+
+    if (!response.ok) {
+        throw new Error(`Failed to create document: ${response.status}`);
+    }
+
+    return response.json();
+}
+
 export async function fetchDocument(id: string) {
     const response = await fetch(
         `${API_URL}/documents/${id}`,

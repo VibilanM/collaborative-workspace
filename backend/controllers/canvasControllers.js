@@ -21,13 +21,13 @@ export async function saveCanvas(req, res) {
             }
         },
         {
-            new: true,
+            returnDocument: "after",
             runValidators: true
         }
     ).select("_id title canvas updatedAt");
 
     if (!document) {
-        return res.status(400).json({
+        return res.status(404).json({
             error: "Document not found"
         });
     }
