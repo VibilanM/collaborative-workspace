@@ -9,11 +9,13 @@
     "backend"
   ],
   "devDependencies": {
+    "@types/ws": "^8.18.2",
     "mongodb-memory-server": "^11.3.0",
     "supertest": "^7.3.1"
   },
   "dependencies": {
     "express": "^5.3.0",
-    "mongoose": "^9.11.4"
+    "mongoose": "^9.11.4",
+    "ws": "^8.23.2"
   }
 }
