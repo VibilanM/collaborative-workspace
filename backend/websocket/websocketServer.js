@@ -31,7 +31,7 @@ export function initializeWebSocket(server) {
                     message.type !== "echo" ||
                     typeof message.payload?.text !== "string"
                 ) {
-                    ws.send(JSON.Stringify({
+                    ws.send(JSON.stringify({
                         type: "error",
                         payload: {
                             message: "Invalid message format"
@@ -48,13 +48,13 @@ export function initializeWebSocket(server) {
                     timestamp: new Date().toString()
                 };
 
-                ws.send(JSON.Stringify(response));
+                ws.send(JSON.stringify(response));
             }
             catch(error) {
                 console.error("Message processing error:", error)
 
                 if (ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.Stringify({
+                    ws.send(JSON.stringify({
                         type: "error",
                         payload: {
                             message: "Unable to process message"
