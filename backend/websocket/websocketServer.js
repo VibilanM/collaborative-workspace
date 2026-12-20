@@ -34,13 +34,34 @@ function addConnectionToRoom(room, ws) {
     return isFirstConnection;
 }
 
-async function getRoom(documentId, ownerId) {
+function canAccessRoom(room, userId) {
+    return (
+        room.ownerId === userId ||
+        room.collaborators.has(userId)
+    );
+}
+
+async function getRoom(documentId, userId) {
     if (rooms.has(documentId)) {
         const existing = rooms.get(documentId);
-        return existing.ownerId === ownerId ? existing : null;
+        if (canAccessRoom(existing, userId)) {
+            return existing;
+        }
+
+        const isCollaborator = await Document.exists({
+            _id: documentId,
+            collaborators: userId
+        });
+
+        if (isCollaborator) {
+            existing.collaborators.add(userId);
+            return existing;
+        }
+
+        return null;
     }
 
-    const loadKey = `${documentId}:${ownerId}`;
+    const loadKey = `${documentId}:${userId}`;
 
     if (roomLoads.has(loadKey)) {
         return roomLoads.get(loadKey);
@@ -49,7 +70,10 @@ async function getRoom(documentId, ownerId) {
     const loading = (async () => {
         const document = await Document.findOne({
             _id: documentId,
-            ownerId
+            $or: [
+                { ownerId: userId },
+                { collaborators: userId }
+            ]
         });
 
         if (!document) {
@@ -58,12 +82,20 @@ async function getRoom(documentId, ownerId) {
 
         if (rooms.has(documentId)) {
             const existing = rooms.get(documentId);
-            return existing.ownerId === ownerId ? existing : null;
+            if (canAccessRoom(existing, userId)) {
+                return existing;
+            }
+            if ((document.collaborators || []).includes(userId)) {
+                existing.collaborators.add(userId);
+                return existing;
+            }
+            return null;
         }
 
         const room = {
             documentId,
-            ownerId,
+            ownerId: document.ownerId,
+            collaborators: new Set(document.collaborators || []),
             clients: new Set(),
             connectionsByUser: new Map(),
             shapes: new Map(

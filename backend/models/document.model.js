@@ -31,6 +31,11 @@ const documentSchema = new mongoose.Schema(
             immutable: true,
             index: true
         },
+        collaborators: {
+            type: [String],
+            default: [],
+            index: true
+        },
         canvas: {
             type: canvasSchema,
             default: () => ({})

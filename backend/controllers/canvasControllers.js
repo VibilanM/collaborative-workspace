@@ -12,8 +12,11 @@ export async function saveCanvas(req, res) {
 
     const document = await Document.findOneAndUpdate(
         {
-            _id: id, 
-            ownerId: req.user.id
+            _id: id,
+            $or: [
+                { ownerId: req.user.id },
+                { collaborators: req.user.id }
+            ]
         },
         {
             $set: {

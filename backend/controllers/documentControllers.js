@@ -11,6 +11,15 @@ function notFound(res) {
     });
 }
 
+function accessFilter(userId) {
+    return {
+        $or: [
+            { ownerId: userId },
+            { collaborators: userId }
+        ]
+    };
+}
+
 async function createDocument(req, res) {
     const document = await Document.create({
         title: req.body.title,
@@ -21,9 +30,9 @@ async function createDocument(req, res) {
 }
 
 async function listDocuments(req, res) {
-    const documents = await Document.find({
-        ownerId: req.user.id
-    }).sort({ updatedAt: -1 });
+    const documents = await Document.find(
+        accessFilter(req.user.id)
+    ).sort({ updatedAt: -1 });
 
     return res.status(200).json(documents);
 }
@@ -37,7 +46,7 @@ async function getDocument(req, res) {
 
     const document = await Document.findOne({
         _id: req.params.id,
-        ownerId: req.user.id
+        ...accessFilter(req.user.id)
     });
 
     if (!document) {
@@ -96,10 +105,40 @@ async function deleteDocument(req, res) {
     return res.status(204).end();
 }
 
+async function addCollaborator(req, res) {
+    if (!validId(req.params.id)) {
+        return res.status(400).json({
+            error: "Invalid document ID"
+        });
+    }
+
+    const document = await Document.findOneAndUpdate(
+        {
+            _id: req.params.id,
+            ownerId: req.user.id
+        },
+        {
+            $addToSet: {
+                collaborators: userId.trim()
+            }
+        },
+        {
+            returnDocument: "after"
+        }
+    );
+
+    if (!document) {
+        return notFound(res);
+    }
+
+    return res.status(200).json(document);
+}
+
 export {
     createDocument,
     listDocuments,
     getDocument,
     renameDocument,
-    deleteDocument
+    deleteDocument,
+    addCollaborator
 };
