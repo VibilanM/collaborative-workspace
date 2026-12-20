@@ -528,6 +528,34 @@ export function initializeWebSocket(server) {
                     return;
                 }
 
+                if (message.type === "cursor.move") {
+                    if (!ws.room) {
+                        throw new Error("No room joined");
+                    }
+
+                    const x = message.payload?.x;
+                    const y = message.payload?.y;
+
+                    if (!isNumber(x) || !isNumber(y)) {
+                        throw new Error("Invalid cursor coordinates");
+                    }
+
+                    broadcastToRoom(
+                        ws.room,
+                        {
+                            type: "cursor.moved",
+                            payload: {
+                                userId: ws.userId,
+                                x,
+                                y
+                            }
+                        },
+                        ws
+                    );
+
+                    return;
+                }
+
                 throw new Error("Unknown message type");
 
             } catch (error) {

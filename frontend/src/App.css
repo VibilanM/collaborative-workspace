@@ -121,8 +121,13 @@ body {
   color: #4ade80;
 }
 
-.ws-status-connecting {
+.ws-status-connecting,
+.ws-status-syncing {
   color: var(--accent-color);
+}
+
+.ws-status-reconnecting {
+  color: #fbbf24;
 }
 
 .ws-status-disconnected,
@@ -136,6 +141,9 @@ body {
   left: 50%;
   transform: translateX(-50%);
   z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 6px 14px;
   border-radius: 999px;
   background: rgba(239, 68, 68, 0.16);
@@ -143,7 +151,53 @@ body {
   color: #fca5a5;
   font-size: 12px;
   font-weight: 500;
+}
+
+.offline-retry-btn {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(252, 165, 165, 0.5);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fecaca;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.offline-retry-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* -------------------------------------------------------------
+   Remote Live Cursors Overlay
+------------------------------------------------------------- */
+.remote-cursors-layer {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
+  overflow: hidden;
+  z-index: 20;
+}
+
+.remote-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transition: transform 60ms linear;
+  will-change: transform;
+}
+
+.remote-cursor-label {
+  display: inline-block;
+  margin-left: 12px;
+  margin-top: -2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #09090b;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 .menu-btn {

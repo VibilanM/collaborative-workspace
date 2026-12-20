@@ -9,6 +9,8 @@ import type {
   StrokeStyle,
   ElementOperation,
   ServerMessage,
+  ConnectionStatus,
+  CursorPosition,
 } from "./types";
 import {
   createId,
@@ -24,6 +26,7 @@ import {
 } from "./utils/math";
 import { renderCanvas } from "./utils/renderer";
 import {
+  ApiError,
   getCurrentUserId,
   listDocuments,
   createDocument,
@@ -35,6 +38,7 @@ import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
 import { JsonTab } from "./components/JsonTab";
 import OnlineUsers from "./components/OnlineUsers";
+import RemoteCursors from "./components/RemoteCursors";
 import "./App.css";
 
 export default function App() {
@@ -60,15 +64,23 @@ export default function App() {
 
   const [documentTitle, setDocumentTitle] = useState("");
   const [wsMessage, setWsMessage] = useState("");
-  const loadedDocKeyRef = useRef<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const seenOperations = useRef(new Set<string>());
-  const [connectionStatus, setConnectionStatus] = useState<
-    "connecting" | "connected" | "disconnected" | "error"
-  >("connecting");
+  const reconnectTimerRef = useRef<number | null>(null);
+  const lastCursorSentAtRef = useRef(0);
+  const pendingCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const cursorThrottleTimerRef = useRef<number | null>(null);
+
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>("connecting");
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [connectTrigger, setConnectTrigger] = useState(0);
   const [roomJoined, setRoomJoined] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
+  const [remoteCursors, setRemoteCursors] = useState<
+    Record<string, CursorPosition>
+  >({});
   const isConnected = connectionStatus === "connected" && roomJoined;
 
   // Whiteboard Canvas State
@@ -317,6 +329,7 @@ export default function App() {
         const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
         setShapes(loadedShapes);
         setOnlineUsers(message.payload.onlineUsers ?? []);
+        setRemoteCursors({});
         setRoomJoined(true);
         setHistory([loadedShapes]);
         setHistoryIndex(0);
@@ -340,6 +353,26 @@ export default function App() {
         setOnlineUsers((currentUsers) =>
           currentUsers.filter((userId) => userId !== message.payload.userId)
         );
+        setRemoteCursors((prev) => {
+          if (!(message.payload.userId in prev)) return prev;
+          const next = { ...prev };
+          delete next[message.payload.userId];
+          return next;
+        });
+        return;
+      }
+
+      case "cursor.moved": {
+        const { userId, x, y } = message.payload;
+        setRemoteCursors((prev) => ({
+          ...prev,
+          [userId]: {
+            userId,
+            x,
+            y,
+            lastUpdated: Date.now(),
+          },
+        }));
         return;
       }
 
@@ -402,107 +435,261 @@ export default function App() {
     }
   }, []);
 
-  // Resolve document ID and metadata when workspace opens
+  // Resolve a document ID when none is present in the URL
   useEffect(() => {
-    const docKey = documentId ? `${currentUserId}:${documentId}` : null;
-    if (docKey && loadedDocKeyRef.current === docKey) {
-      return;
-    }
+    if (documentId) return;
 
-    let cancelled = false;
+    let isEffectActive = true;
+    let attempt = 0;
+    let timer: number | null = null;
 
-    async function loadMetadata() {
+    async function resolveDocument() {
+      if (!isEffectActive) return;
+
       try {
-        let targetId = documentId;
-        let result;
+        const existingDocs = await listDocuments();
+        if (!isEffectActive) return;
 
-        if (targetId) {
-          result = await fetchDocument(targetId);
+        let targetDoc;
+        if (Array.isArray(existingDocs) && existingDocs.length > 0) {
+          targetDoc = existingDocs[0];
         } else {
-          const existingDocs = await listDocuments();
-          if (cancelled) return;
-
-          if (Array.isArray(existingDocs) && existingDocs.length > 0) {
-            result = existingDocs[0];
-          } else {
-            result = await createDocument("Untitled Whiteboard");
-          }
-
-          if (cancelled) return;
-          targetId = result._id;
-          const nextUrl = new URL(window.location.href);
-          nextUrl.searchParams.set("userId", currentUserId);
-          nextUrl.searchParams.set("documentId", targetId!);
-          window.history.replaceState(null, "", nextUrl.toString());
+          targetDoc = await createDocument("Untitled Whiteboard");
         }
 
-        if (cancelled) return;
+        if (!isEffectActive) return;
 
-        loadedDocKeyRef.current = `${currentUserId}:${targetId}`;
-        if (!documentId && targetId) {
-          setDocumentId(targetId);
-        }
+        const targetId = targetDoc._id as string;
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set("userId", currentUserId);
+        nextUrl.searchParams.set("documentId", targetId);
+        window.history.replaceState(null, "", nextUrl.toString());
 
-        setDocumentTitle(result.title || "Untitled Whiteboard");
+        setDocumentTitle(targetDoc.title || "Untitled Whiteboard");
+        setDocumentId(targetId);
       } catch (error) {
-        if (cancelled) return;
-        setConnectionStatus("error");
-        setRoomJoined(false);
-        setDocumentTitle("");
-        setShapes([]);
-        setOnlineUsers([]);
-        setWsMessage("Could not load document metadata.");
-        console.error(error);
+        if (!isEffectActive) return;
+
+        if (error instanceof ApiError && (error.status === 401 || error.status === 404)) {
+          setConnectionStatus("error");
+          setWsMessage("Could not access user documents.");
+          return;
+        }
+
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        setConnectionStatus("reconnecting");
+        setWsMessage("Backend unavailable. Retrying...");
+
+        const delay = Math.min(1000 * 2 ** (attempt - 1), 30_000) + Math.random() * 500;
+        timer = window.setTimeout(() => {
+          void resolveDocument();
+        }, delay);
       }
     }
 
-    void loadMetadata();
+    void resolveDocument();
 
     return () => {
-      cancelled = true;
+      isEffectActive = false;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
     };
-  }, [documentId, currentUserId]);
+  }, [documentId, currentUserId, connectTrigger]);
 
-  // 6B. Connect WebSocket and join document room (replaces full-canvas autosave)
+  // Reconnect with exponential backoff + resync latest persisted document state + rejoin room
   useEffect(() => {
     if (!documentId) return;
+    const activeDocId = documentId;
 
-    const socket = createSocket(documentId, currentUserId);
-    socketRef.current = socket;
+    let isEffectActive = true;
+    let attempt = 0;
 
-    socket.onopen = () => {
-      setConnectionStatus("connected");
-      setWsMessage("");
-    };
+    async function syncAndConnect() {
+      if (!isEffectActive) return;
 
-    socket.onmessage = (event) => {
+      queueMicrotask(() => {
+        if (!isEffectActive) return;
+        setConnectionStatus(attempt === 0 ? "connecting" : "reconnecting");
+      });
+
+      // Fetch latest persisted document state before joining the WS room
       try {
-        const message: ServerMessage = JSON.parse(event.data);
-        handleServerMessage(message);
+        const latestDoc = await fetchDocument(activeDocId);
+        if (!isEffectActive) return;
+
+        setDocumentTitle(latestDoc.title || "Untitled Whiteboard");
+        const persistedShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
+        setShapes(persistedShapes);
+        setHistory([persistedShapes]);
+        setHistoryIndex(0);
       } catch (error) {
-        console.error("Invalid server message:", error);
+        if (!isEffectActive) return;
+
+        if (
+          error instanceof ApiError &&
+          (error.status === 400 || error.status === 401 || error.status === 404)
+        ) {
+          setConnectionStatus("error");
+          setRoomJoined(false);
+          setDocumentTitle("");
+          setShapes([]);
+          setOnlineUsers([]);
+          setRemoteCursors({});
+          setWsMessage("Document not found or inaccessible.");
+          return;
+        }
+
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        setConnectionStatus("reconnecting");
+        setRoomJoined(false);
+        setWsMessage("Connection lost. Reconnecting...");
+
+        const delay = Math.min(1000 * 2 ** (attempt - 1), 30_000) + Math.random() * 500;
+        reconnectTimerRef.current = window.setTimeout(() => {
+          reconnectTimerRef.current = null;
+          void syncAndConnect();
+        }, delay);
+        return;
       }
-    };
 
-    socket.onclose = () => {
-      setConnectionStatus("disconnected");
-      setRoomJoined(false);
-      setOnlineUsers([]);
-    };
+      const socket = createSocket(activeDocId, currentUserId);
+      socketRef.current = socket;
 
-    socket.onerror = (error) => {
-      console.error("WebSocket error:", error);
-      setConnectionStatus("error");
-      setRoomJoined(false);
-    };
+      socket.onopen = () => {
+        if (!isEffectActive) return;
+        setConnectionStatus("syncing");
+        setWsMessage("");
+      };
+
+      socket.onmessage = (event) => {
+        if (!isEffectActive) return;
+        try {
+          const message: ServerMessage = JSON.parse(event.data);
+          if (message.type === "room.joined") {
+            attempt = 0;
+            setReconnectAttempt(0);
+            setConnectionStatus("connected");
+          }
+          handleServerMessage(message);
+        } catch (error) {
+          console.error("Invalid server message:", error);
+        }
+      };
+
+      socket.onclose = (event) => {
+        if (!isEffectActive) return;
+
+        if (socketRef.current === socket) {
+          socketRef.current = null;
+        }
+
+        setRoomJoined(false);
+        setOnlineUsers([]);
+        setRemoteCursors({});
+
+        if (event.code === 1008) {
+          setConnectionStatus("error");
+          setWsMessage("Unauthorized WebSocket connection.");
+          return;
+        }
+
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        setConnectionStatus("reconnecting");
+        setWsMessage("Disconnected. Attempting to reconnect...");
+
+        const delay = Math.min(1000 * 2 ** (attempt - 1), 30_000) + Math.random() * 500;
+        reconnectTimerRef.current = window.setTimeout(() => {
+          reconnectTimerRef.current = null;
+          void syncAndConnect();
+        }, delay);
+      };
+
+      socket.onerror = () => {
+        if (!isEffectActive) return;
+        setWsMessage("Connection lost. Attempting to reconnect...");
+      };
+    }
+
+    void syncAndConnect();
 
     return () => {
-      socket.close();
-      if (socketRef.current === socket) {
+      isEffectActive = false;
+      if (reconnectTimerRef.current !== null) {
+        window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      if (cursorThrottleTimerRef.current !== null) {
+        window.clearTimeout(cursorThrottleTimerRef.current);
+        cursorThrottleTimerRef.current = null;
+      }
+      if (socketRef.current) {
+        socketRef.current.close(1000, "Effect cleanup");
         socketRef.current = null;
       }
     };
-  }, [documentId, currentUserId, handleServerMessage]);
+  }, [documentId, currentUserId, connectTrigger, handleServerMessage]);
+
+  const flushCursor = useCallback((x: number, y: number) => {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+    lastCursorSentAtRef.current = Date.now();
+    pendingCursorRef.current = null;
+    socket.send(
+      JSON.stringify({
+        type: "cursor.move",
+        payload: { x, y },
+      })
+    );
+  }, []);
+
+  const emitThrottledCursor = useCallback(
+    (x: number, y: number) => {
+      if (!isConnected) return;
+
+      const CURSOR_THROTTLE_MS = 50;
+      const now = Date.now();
+      const elapsed = now - lastCursorSentAtRef.current;
+
+      if (elapsed >= CURSOR_THROTTLE_MS) {
+        if (cursorThrottleTimerRef.current !== null) {
+          window.clearTimeout(cursorThrottleTimerRef.current);
+          cursorThrottleTimerRef.current = null;
+        }
+        flushCursor(x, y);
+        return;
+      }
+
+      pendingCursorRef.current = { x, y };
+      if (cursorThrottleTimerRef.current === null) {
+        cursorThrottleTimerRef.current = window.setTimeout(() => {
+          cursorThrottleTimerRef.current = null;
+          if (pendingCursorRef.current) {
+            flushCursor(
+              pendingCursorRef.current.x,
+              pendingCursorRef.current.y
+            );
+          }
+        }, CURSOR_THROTTLE_MS - elapsed);
+      }
+    },
+    [isConnected, flushCursor]
+  );
+
+  function handleManualRetry() {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    setReconnectAttempt(0);
+    setConnectionStatus("connecting");
+    setWsMessage("");
+    setConnectTrigger((prev) => prev + 1);
+  }
 
   function handleSwitchUser(nextUserId: string) {
     if (nextUserId === currentUserId) return;
@@ -511,14 +698,15 @@ export default function App() {
     nextUrl.searchParams.delete("documentId");
     window.history.replaceState(null, "", nextUrl.toString());
 
-    loadedDocKeyRef.current = null;
     setCurrentUserId(nextUserId);
     setDocumentId(null);
     setDocumentTitle("");
     setShapes([]);
     setSelectedId(null);
     setOnlineUsers([]);
+    setRemoteCursors({});
     setRoomJoined(false);
+    setReconnectAttempt(0);
     setConnectionStatus("connecting");
     setWsMessage("");
   }
@@ -631,6 +819,7 @@ export default function App() {
     if (e.button !== 0 && e.button !== 1) return;
 
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
+    emitThrottledCursor(x, y);
     dragStartRef.current = { x, y };
 
     // Handle middle click or spacebar pan (always allowed even offline)
@@ -766,6 +955,7 @@ export default function App() {
     }
 
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
+    emitThrottledCursor(x, y);
 
     // Eraser dragging
     if (tool === "eraser" && e.buttons === 1) {
@@ -1011,6 +1201,7 @@ export default function App() {
   function handleDoubleClick(e: React.MouseEvent<HTMLCanvasElement>) {
     if (!isConnected) return;
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
+    emitThrottledCursor(x, y);
     const hitShape = [...shapes].reverse().find((s) => isPointInShape(x, y, s));
     if (hitShape && hitShape.type === "text") {
       setEditingText({
@@ -1381,6 +1572,7 @@ export default function App() {
         }
         documentTitle={documentTitle}
         connectionStatus={connectionStatus}
+        reconnectAttempt={reconnectAttempt}
         wsMessage={wsMessage}
         currentUserId={currentUserId}
         onSwitchUser={handleSwitchUser}
@@ -1388,7 +1580,19 @@ export default function App() {
 
       {(!isConnected || wsMessage) && (
         <div className="offline-banner">
-          {wsMessage || `Editing disabled while WebSocket is ${connectionStatus}.`}
+          <span>
+            {wsMessage || `Editing disabled while WebSocket is ${connectionStatus}.`}
+          </span>
+          {(connectionStatus === "reconnecting" ||
+            connectionStatus === "disconnected" ||
+            connectionStatus === "error") && (
+            <button
+              className="offline-retry-btn"
+              onClick={handleManualRetry}
+            >
+              Retry now
+            </button>
+          )}
         </div>
       )}
 
@@ -1446,6 +1650,9 @@ export default function App() {
               : "crosshair",
         }}
       />
+
+      {/* Live Remote Cursors Overlay */}
+      <RemoteCursors cursors={remoteCursors} pan={pan} zoom={zoom} />
 
       {/* In-line Text Input Overlay */}
       {editingText && (

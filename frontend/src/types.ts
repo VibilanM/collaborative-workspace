@@ -127,6 +127,30 @@ export type ElementOperation = {
     | { elementId: string };
 };
 
+export type ConnectionStatus =
+  | "connecting"
+  | "syncing"
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "error";
+
+export type CursorPosition = {
+  userId: string;
+  x: number;
+  y: number;
+  lastUpdated: number;
+};
+
+export type CursorMessage = {
+  type: "cursor.moved";
+  payload: {
+    userId: string;
+    x: number;
+    y: number;
+  };
+};
+
 export type PresenceMessage =
   | {
       type: "user.joined";
@@ -150,6 +174,7 @@ export type ServerMessage =
         onlineUsers: string[];
       };
     }
+  | CursorMessage
   | PresenceMessage
   | ElementOperation
   | {

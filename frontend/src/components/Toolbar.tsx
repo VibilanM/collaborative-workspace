@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import type { Tool } from "../types";
+import type { Tool, ConnectionStatus } from "../types";
 import {
   Lock,
   Unlock,
@@ -32,7 +32,8 @@ interface ToolbarProps {
   isDevMode: boolean;
   onToggleDevPreview?: () => void;
   documentTitle?: string;
-  connectionStatus: "connecting" | "connected" | "disconnected" | "error";
+  connectionStatus: ConnectionStatus;
+  reconnectAttempt?: number;
   wsMessage?: string;
   currentUserId: string;
   onSwitchUser: (userId: string) => void;
@@ -51,6 +52,7 @@ export function Toolbar({
   onToggleDevPreview,
   documentTitle,
   connectionStatus,
+  reconnectAttempt = 0,
   wsMessage,
   currentUserId,
   onSwitchUser,
@@ -107,7 +109,13 @@ export function Toolbar({
             className={`save-status ws-status-${connectionStatus}`}
             title={wsMessage || undefined}
           >
-            WebSocket: {connectionStatus}
+            {connectionStatus === "connecting" && "Connecting..."}
+            {connectionStatus === "syncing" && "Syncing document..."}
+            {connectionStatus === "connected" && "Connected · Synced"}
+            {connectionStatus === "reconnecting" &&
+              `Reconnecting (attempt ${reconnectAttempt})...`}
+            {connectionStatus === "disconnected" && "Disconnected"}
+            {connectionStatus === "error" && "Connection error"}
           </p>
         </div>
 

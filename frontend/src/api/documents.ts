@@ -2,6 +2,16 @@ import type { CanvasDocument } from "../types";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8001";
 
+export class ApiError extends Error {
+    status: number;
+
+    constructor(message: string, status: number) {
+        super(message);
+        this.name = "ApiError";
+        this.status = status;
+    }
+}
+
 export function getCurrentUserId(): string {
     return (
         new URLSearchParams(window.location.search).get("userId") ||
@@ -23,7 +33,10 @@ export async function listDocuments() {
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to list documents: ${response.status}`);
+        throw new ApiError(
+            `Failed to list documents: ${response.status}`,
+            response.status
+        );
     }
 
     return response.json();
@@ -40,7 +53,10 @@ export async function createDocument(title: string) {
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to create document: ${response.status}`);
+        throw new ApiError(
+            `Failed to create document: ${response.status}`,
+            response.status
+        );
     }
 
     return response.json();
@@ -53,7 +69,10 @@ export async function fetchDocument(id: string) {
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to load document: ${response.status}`);
+        throw new ApiError(
+            `Failed to load document: ${response.status}`,
+            response.status
+        );
     }
 
     return response.json();
@@ -73,7 +92,10 @@ export async function saveCanvas(
     );
 
     if (!response.ok) {
-        throw new Error(`Failed to save canvas: ${response.status}`);
+        throw new ApiError(
+            `Failed to save canvas: ${response.status}`,
+            response.status
+        );
     }
 
     return response.json();
