@@ -157,6 +157,22 @@ function validateOperation(message) {
     return false;
 }
 
+function sendMessage(ws, message) {
+    if (ws.readyState !== WebSocket.OPEN) {
+        return;
+    }
+
+    ws.send(JSON.stringify(message));
+}
+
+function broadcastToRoom(room, message, sender) {
+    for (const client of room.clients) {
+        if (client === sender) continue;
+
+        sendMessage(client, message);
+    }
+}
+
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
