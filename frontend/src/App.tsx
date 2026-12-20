@@ -7,6 +7,8 @@ import type {
   ResizeHandle,
   FillStyle,
   StrokeStyle,
+  ElementOperation,
+  ServerMessage,
 } from "./types";
 import {
   createId,
@@ -17,6 +19,7 @@ import {
   moveShape,
   resizeShape,
   isValidDocument,
+  normalizeShape,
   normalizeShapes,
 } from "./utils/math";
 import { renderCanvas } from "./utils/renderer";
@@ -24,8 +27,8 @@ import {
   listDocuments,
   createDocument,
   fetchDocument,
-  saveCanvas,
 } from "./api/documents";
+import { createSocket } from "./api/websocket";
 import { Toolbar } from "./components/Toolbar";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
@@ -50,20 +53,24 @@ export default function App() {
     new URLSearchParams(window.location.search).get("documentId")
   );
 
-  const [loaded, setLoaded] = useState(false);
   const [documentTitle, setDocumentTitle] = useState("");
-  const [saveStatus, setSaveStatus] = useState<
-    "loading" | "saved" | "saving" | "failed"
-  >("loading");
-  const [message, setMessage] = useState("");
-
-  const saveQueue = useRef<Promise<void>>(Promise.resolve());
-  const revision = useRef(0);
-  const skipNextAutosaveRef = useRef(false);
+  const [wsMessage, setWsMessage] = useState("");
   const loadedDocIdRef = useRef<string | null>(null);
+
+  const socketRef = useRef<WebSocket | null>(null);
+  const seenOperations = useRef(new Set<string>());
+  const [connectionStatus, setConnectionStatus] = useState<
+    "connecting" | "connected" | "disconnected" | "error"
+  >("connecting");
+  const isConnected = connectionStatus === "connected";
 
   // Whiteboard Canvas State
   const [shapes, setShapes] = useState<Shape[]>([]);
+  const shapesRef = useRef<Shape[]>(shapes);
+  useEffect(() => {
+    shapesRef.current = shapes;
+  }, [shapes]);
+
   const [tool, setTool] = useState<Tool>("select");
   const [isLocked, setIsLocked] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -150,26 +157,81 @@ export default function App() {
     [historyIndex]
   );
 
+  const sendOperation = useCallback(
+    (operation: Omit<ElementOperation, "operationId">) => {
+      const socket = socketRef.current;
+
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        console.error("Cannot send operation: WebSocket disconnected");
+        return;
+      }
+
+      const message: ElementOperation = {
+        ...operation,
+        operationId: crypto.randomUUID(),
+      };
+
+      socket.send(JSON.stringify(message));
+    },
+    []
+  );
+
+  const syncShapesDiff = useCallback(
+    (prevShapes: Shape[], nextShapes: Shape[]) => {
+      const prevMap = new Map(prevShapes.map((s) => [s.id, s]));
+      const nextMap = new Map(nextShapes.map((s) => [s.id, s]));
+
+      for (const prev of prevShapes) {
+        if (!nextMap.has(prev.id)) {
+          sendOperation({
+            type: "element.deleted",
+            payload: { elementId: prev.id },
+          });
+        }
+      }
+
+      for (const next of nextShapes) {
+        const prev = prevMap.get(next.id);
+        if (!prev) {
+          sendOperation({
+            type: "element.created",
+            payload: { element: next },
+          });
+        } else if (JSON.stringify(prev) !== JSON.stringify(next)) {
+          sendOperation({
+            type: "element.updated",
+            payload: { element: next },
+          });
+        }
+      }
+    },
+    [sendOperation]
+  );
+
   const canUndo = historyIndex > 0;
   const canRedo = historyIndex < history.length - 1;
 
   const handleUndo = useCallback(() => {
-    if (canUndo) {
+    if (canUndo && isConnected) {
       const targetIndex = historyIndex - 1;
+      const targetShapes = history[targetIndex];
+      syncShapesDiff(shapesRef.current, targetShapes);
       setHistoryIndex(targetIndex);
-      setShapes(history[targetIndex]);
+      setShapes(targetShapes);
       setSelectedId(null);
     }
-  }, [canUndo, historyIndex, history]);
+  }, [canUndo, isConnected, historyIndex, history, syncShapesDiff]);
 
   const handleRedo = useCallback(() => {
-    if (canRedo) {
+    if (canRedo && isConnected) {
       const targetIndex = historyIndex + 1;
+      const targetShapes = history[targetIndex];
+      syncShapesDiff(shapesRef.current, targetShapes);
       setHistoryIndex(targetIndex);
-      setShapes(history[targetIndex]);
+      setShapes(targetShapes);
       setSelectedId(null);
     }
-  }, [canRedo, historyIndex, history]);
+  }, [canRedo, isConnected, historyIndex, history, syncShapesDiff]);
 
   // Convert viewport screen coordinates to canvas space coordinates
   const screenToCanvas = useCallback(
@@ -241,7 +303,80 @@ export default function App() {
     }
   }, [triggerRender]);
 
-  // 8. Load document when workspace opens (or pick/create one if URL has no documentId)
+  // 5. Handle incoming WebSocket messages
+  const handleServerMessage = useCallback((message: ServerMessage) => {
+    switch (message.type) {
+      case "room.joined": {
+        const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
+        setShapes(loadedShapes);
+        setHistory([loadedShapes]);
+        setHistoryIndex(0);
+        setSelectedId(null);
+        seenOperations.current.clear();
+        setWsMessage("");
+        return;
+      }
+
+      case "operation.ack": {
+        return;
+      }
+
+      case "element.created":
+      case "element.updated":
+      case "element.deleted": {
+        if (seenOperations.current.has(message.operationId)) {
+          return;
+        }
+
+        seenOperations.current.add(message.operationId);
+
+        if (message.type === "element.created") {
+          const { element } = message.payload as { element: Shape };
+          const normalized = normalizeShape(element);
+
+          setShapes((previous) => {
+            if (previous.some((shape) => shape.id === normalized.id)) {
+              return previous;
+            }
+            return [...previous, normalized];
+          });
+        }
+
+        if (message.type === "element.updated") {
+          const { element } = message.payload as { element: Shape };
+          const normalized = normalizeShape(element);
+
+          setShapes((previous) =>
+            previous.map((shape) =>
+              shape.id === normalized.id ? normalized : shape
+            )
+          );
+        }
+
+        if (message.type === "element.deleted") {
+          const { elementId } = message.payload as { elementId: string };
+
+          setShapes((previous) =>
+            previous.filter((shape) => shape.id !== elementId)
+          );
+
+          setSelectedId((previous) =>
+            previous === elementId ? null : previous
+          );
+        }
+
+        return;
+      }
+
+      case "error": {
+        console.error("Server rejected operation:", message.payload.message);
+        setWsMessage(message.payload.message);
+        return;
+      }
+    }
+  }, []);
+
+  // Resolve document ID and metadata when workspace opens
   useEffect(() => {
     if (documentId && loadedDocIdRef.current === documentId) {
       return;
@@ -249,7 +384,7 @@ export default function App() {
 
     let cancelled = false;
 
-    async function load() {
+    async function loadMetadata() {
       try {
         let targetId = documentId;
         let result;
@@ -280,89 +415,68 @@ export default function App() {
           setDocumentId(targetId);
         }
 
-        const loadedShapes: Shape[] = normalizeShapes(result.canvas?.shapes ?? []);
-        skipNextAutosaveRef.current = true;
-        setShapes(loadedShapes);
-        setHistory([loadedShapes]);
-        setHistoryIndex(0);
-        setSelectedId(null);
         setDocumentTitle(result.title || "Untitled Whiteboard");
-        setLoaded(true);
-        setSaveStatus("saved");
-        setMessage("");
       } catch (error) {
         if (cancelled) return;
-
-        setSaveStatus("failed");
-        setMessage("Could not load the document.");
+        setConnectionStatus("error");
+        setWsMessage("Could not load document metadata.");
         console.error(error);
       }
     }
 
-    void load();
+    void loadMetadata();
 
     return () => {
       cancelled = true;
     };
   }, [documentId]);
 
-  // 9. Debounced autosave (800ms) with ordered promise queue
+  // 6B. Connect WebSocket and join document room (replaces full-canvas autosave)
   useEffect(() => {
-    if (!loaded || !documentId) return;
+    if (!documentId) return;
 
-    if (skipNextAutosaveRef.current) {
-      skipNextAutosaveRef.current = false;
-      return;
-    }
+    const socket = createSocket(documentId);
+    socketRef.current = socket;
 
-    const currentRevision = ++revision.current;
+    socket.onopen = () => {
+      setConnectionStatus("connected");
+      setWsMessage("");
+    };
 
-    queueMicrotask(() => {
-      if (currentRevision === revision.current) {
-        setSaveStatus("saving");
+    socket.onmessage = (event) => {
+      try {
+        const message: ServerMessage = JSON.parse(event.data);
+        handleServerMessage(message);
+      } catch (error) {
+        console.error("Invalid server message:", error);
       }
-    });
+    };
 
-    const timer = setTimeout(() => {
-      const canvas: CanvasDocument = {
-        version: 1,
-        shapes,
-      };
+    socket.onclose = () => {
+      setConnectionStatus("disconnected");
+    };
 
-      saveQueue.current = saveQueue.current
-        .catch(() => {
-          // Allow a later save even if an earlier one failed.
-        })
-        .then(async () => {
-          if (currentRevision !== revision.current) {
-            return;
-          }
+    socket.onerror = (error) => {
+      console.error("WebSocket error:", error);
+      setConnectionStatus("error");
+    };
 
-          try {
-            await saveCanvas(documentId, canvas);
-
-            if (currentRevision === revision.current) {
-              setSaveStatus("saved");
-              setMessage("");
-            }
-          } catch (error) {
-            console.error("Autosave failed:", error);
-
-            if (currentRevision === revision.current) {
-              setSaveStatus("failed");
-              setMessage("Save failed. Your changes may not be saved.");
-            }
-          }
-        });
-    }, 800);
-
-    return () => clearTimeout(timer);
-  }, [shapes, loaded, documentId]);
+    return () => {
+      socket.close();
+      if (socketRef.current === socket) {
+        socketRef.current = null;
+      }
+    };
+  }, [documentId, handleServerMessage]);
 
   // Save in-place text shape
   const handleSaveText = useCallback(
     (textValue: string) => {
       if (!editingText) return;
+      if (!isConnected) {
+        setEditingText(null);
+        return;
+      }
       const trimmed = textValue.trim();
 
       if (editingText.isNew) {
@@ -377,26 +491,45 @@ export default function App() {
             seed: createSeed(),
             ...currentStyles,
           };
-          const nextShapes = [...shapes, newTextShape];
+          const nextShapes = [...shapesRef.current, newTextShape];
           setShapes(nextShapes);
           pushHistory(nextShapes);
           setSelectedId(newTextShape.id);
+          sendOperation({
+            type: "element.created",
+            payload: { element: newTextShape },
+          });
         }
       } else {
         // Editing existing text shape
         if (trimmed.length > 0) {
-          const nextShapes = shapes.map((s) =>
-            s.id === editingText.id ? ({ ...s, text: trimmed } as Shape) : s
-          );
+          let updatedShape: Shape | null = null;
+          const nextShapes = shapesRef.current.map((s) => {
+            if (s.id === editingText.id) {
+              updatedShape = { ...s, text: trimmed } as Shape;
+              return updatedShape;
+            }
+            return s;
+          });
           setShapes(nextShapes);
           pushHistory(nextShapes);
           setSelectedId(editingText.id);
+          if (updatedShape) {
+            sendOperation({
+              type: "element.updated",
+              payload: { element: updatedShape },
+            });
+          }
         } else {
           // If text was cleared completely, delete the shape
-          const nextShapes = shapes.filter((s) => s.id !== editingText.id);
+          const nextShapes = shapesRef.current.filter((s) => s.id !== editingText.id);
           setShapes(nextShapes);
           pushHistory(nextShapes);
           setSelectedId(null);
+          sendOperation({
+            type: "element.deleted",
+            payload: { elementId: editingText.id },
+          });
         }
       }
 
@@ -405,7 +538,7 @@ export default function App() {
         setTool("select");
       }
     },
-    [editingText, currentStyles, shapes, pushHistory, isLocked]
+    [editingText, isConnected, currentStyles, pushHistory, isLocked, sendOperation]
   );
 
   // Auto-focus and auto-resize textarea when text editing starts
@@ -446,21 +579,30 @@ export default function App() {
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
     dragStartRef.current = { x, y };
 
-    // Handle middle click or spacebar pan
+    // Handle middle click or spacebar pan (always allowed even offline)
     if (e.button === 1 || isSpacePressed || tool === "hand") {
       isPanningRef.current = true;
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
 
+    // Disable editing while WebSocket is disconnected
+    if (!isConnected) {
+      return;
+    }
+
     // Eraser Tool
     if (tool === "eraser") {
-      const hitShape = [...shapes].reverse().find((s) => isPointInShape(x, y, s, 14));
+      const hitShape = [...shapesRef.current].reverse().find((s) => isPointInShape(x, y, s, 14));
       if (hitShape) {
-        const nextShapes = shapes.filter((s) => s.id !== hitShape.id);
+        const nextShapes = shapesRef.current.filter((s) => s.id !== hitShape.id);
         setShapes(nextShapes);
         pushHistory(nextShapes);
         if (selectedId === hitShape.id) setSelectedId(null);
+        sendOperation({
+          type: "element.deleted",
+          payload: { elementId: hitShape.id },
+        });
       }
       return;
     }
@@ -573,12 +715,18 @@ export default function App() {
 
     // Eraser dragging
     if (tool === "eraser" && e.buttons === 1) {
-      const hitShape = [...shapes].reverse().find((s) => isPointInShape(x, y, s, 14));
+      if (!isConnected) return;
+      const hitShape = [...shapesRef.current].reverse().find((s) => isPointInShape(x, y, s, 14));
       if (hitShape) {
-        const nextShapes = shapes.filter((s) => s.id !== hitShape.id);
+        const nextShapes = shapesRef.current.filter((s) => s.id !== hitShape.id);
+        shapesRef.current = nextShapes;
         setShapes(nextShapes);
         pushHistory(nextShapes);
         if (selectedId === hitShape.id) setSelectedId(null);
+        sendOperation({
+          type: "element.deleted",
+          payload: { elementId: hitShape.id },
+        });
       }
       return;
     }
@@ -671,23 +819,51 @@ export default function App() {
     }
   }
 
-  // Pointer Up
+  // 7C. Pointer Up — send ONE WebSocket operation when drawing / dragging / resizing completes
   function handlePointerUp() {
     isPanningRef.current = false;
 
     // Resizing finished
     if (resizeHandleRef.current) {
+      const initialShape = initialShapeStateRef.current;
       resizeHandleRef.current = null;
       initialShapeStateRef.current = null;
-      pushHistory(shapes);
+
+      if (selectedId) {
+        const updatedShape = shapesRef.current.find((s) => s.id === selectedId);
+        if (
+          updatedShape &&
+          JSON.stringify(initialShape) !== JSON.stringify(updatedShape)
+        ) {
+          pushHistory(shapesRef.current);
+          sendOperation({
+            type: "element.updated",
+            payload: { element: updatedShape },
+          });
+        }
+      }
       return;
     }
 
     // Dragging finished
     if (isDraggingRef.current) {
+      const initialShape = initialShapeStateRef.current;
       isDraggingRef.current = false;
       initialShapeStateRef.current = null;
-      pushHistory(shapes);
+
+      if (selectedId) {
+        const updatedShape = shapesRef.current.find((s) => s.id === selectedId);
+        if (
+          updatedShape &&
+          JSON.stringify(initialShape) !== JSON.stringify(updatedShape)
+        ) {
+          pushHistory(shapesRef.current);
+          sendOperation({
+            type: "element.updated",
+            payload: { element: updatedShape },
+          });
+        }
+      }
       return;
     }
 
@@ -731,10 +907,15 @@ export default function App() {
       }
 
       if (isValid) {
-        const nextShapes = [...shapes, draft];
+        const nextShapes = [...shapesRef.current, draft];
         setShapes(nextShapes);
         pushHistory(nextShapes);
         setSelectedId(draft.id);
+
+        sendOperation({
+          type: "element.created",
+          payload: { element: draft },
+        });
 
         if (!isLocked) {
           setTool("select");
@@ -774,6 +955,7 @@ export default function App() {
 
   // Double Click on canvas to edit text shape
   function handleDoubleClick(e: React.MouseEvent<HTMLCanvasElement>) {
+    if (!isConnected) return;
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
     const hitShape = [...shapes].reverse().find((s) => isPointInShape(x, y, s));
     if (hitShape && hitShape.type === "text") {
@@ -923,18 +1105,29 @@ export default function App() {
   function handleUpdateStyle(updates: Partial<Shape>) {
     setCurrentStyles((prev) => ({ ...prev, ...updates }));
 
-    if (selectedId) {
-      const nextShapes = shapes.map((s) =>
-        s.id === selectedId ? ({ ...s, ...updates } as Shape) : s
-      );
+    if (selectedId && isConnected) {
+      let updatedShape: Shape | null = null;
+      const nextShapes = shapesRef.current.map((s) => {
+        if (s.id === selectedId) {
+          updatedShape = { ...s, ...updates } as Shape;
+          return updatedShape;
+        }
+        return s;
+      });
       setShapes(nextShapes);
       pushHistory(nextShapes);
+      if (updatedShape) {
+        sendOperation({
+          type: "element.updated",
+          payload: { element: updatedShape },
+        });
+      }
     }
   }
 
   const handleDuplicate = useCallback(() => {
-    if (!selectedId) return;
-    const target = shapes.find((s) => s.id === selectedId);
+    if (!selectedId || !isConnected) return;
+    const target = shapesRef.current.find((s) => s.id === selectedId);
     if (!target) return;
 
     const newShape = moveShape(
@@ -942,19 +1135,27 @@ export default function App() {
       25,
       25
     );
-    const nextShapes = [...shapes, newShape];
+    const nextShapes = [...shapesRef.current, newShape];
     setShapes(nextShapes);
     setSelectedId(newShape.id);
     pushHistory(nextShapes);
-  }, [selectedId, shapes, pushHistory]);
+    sendOperation({
+      type: "element.created",
+      payload: { element: newShape },
+    });
+  }, [selectedId, isConnected, pushHistory, sendOperation]);
 
   const handleDeleteSelected = useCallback(() => {
-    if (!selectedId) return;
-    const nextShapes = shapes.filter((s) => s.id !== selectedId);
+    if (!selectedId || !isConnected) return;
+    sendOperation({
+      type: "element.deleted",
+      payload: { elementId: selectedId },
+    });
+    const nextShapes = shapesRef.current.filter((s) => s.id !== selectedId);
     setShapes(nextShapes);
     setSelectedId(null);
     pushHistory(nextShapes);
-  }, [selectedId, shapes, pushHistory]);
+  }, [selectedId, isConnected, pushHistory, sendOperation]);
 
   const handleBringToFront = useCallback(() => {
     if (!selectedId) return;
@@ -1015,6 +1216,13 @@ export default function App() {
   ]);
 
   function handleClearCanvas() {
+    if (!isConnected) return;
+    for (const shape of shapesRef.current) {
+      sendOperation({
+        type: "element.deleted",
+        payload: { elementId: shape.id },
+      });
+    }
     setShapes([]);
     setSelectedId(null);
     pushHistory([]);
@@ -1043,6 +1251,7 @@ export default function App() {
 
   // Import JSON
   async function handleImportJson(file: File) {
+    if (!isConnected) return;
     try {
       const text = await file.text();
       const parsed: unknown = JSON.parse(text);
@@ -1050,6 +1259,7 @@ export default function App() {
         throw new Error("Invalid whiteboard document format.");
       }
       const normalized = normalizeShapes(parsed.shapes);
+      syncShapesDiff(shapesRef.current, normalized);
       setShapes(normalized);
       setSelectedId(null);
       pushHistory(normalized);
@@ -1075,12 +1285,14 @@ export default function App() {
 
   // Apply JSON from Editor (DEV mode)
   function handleApplyJsonFromEditor() {
+    if (!isConnected) return;
     try {
       const parsed: unknown = JSON.parse(jsonText);
       if (!isValidDocument(parsed)) {
         throw new Error("Invalid whiteboard format: check version & shapes.");
       }
       const normalized = normalizeShapes(parsed.shapes);
+      syncShapesDiff(shapesRef.current, normalized);
       setShapes(normalized);
       setSelectedId(null);
       pushHistory(normalized);
@@ -1114,9 +1326,15 @@ export default function App() {
           setPreviewMode((prev) => (prev === "DEV" ? "PROD" : "DEV"))
         }
         documentTitle={documentTitle}
-        saveStatus={saveStatus}
-        saveMessage={message}
+        connectionStatus={connectionStatus}
+        wsMessage={wsMessage}
       />
+
+      {!isConnected && (
+        <div className="offline-banner">
+          Editing disabled while WebSocket is {connectionStatus}.
+        </div>
+      )}
 
       {/* Left Properties Panel (when a shape or active styling tool is selected) */}
       <PropertiesPanel

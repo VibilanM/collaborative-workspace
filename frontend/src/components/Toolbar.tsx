@@ -32,8 +32,8 @@ interface ToolbarProps {
   isDevMode: boolean;
   onToggleDevPreview?: () => void;
   documentTitle?: string;
-  saveStatus: "loading" | "saved" | "saving" | "failed";
-  saveMessage?: string;
+  connectionStatus: "connecting" | "connected" | "disconnected" | "error";
+  wsMessage?: string;
 }
 
 export function Toolbar({
@@ -48,8 +48,8 @@ export function Toolbar({
   isDevMode,
   onToggleDevPreview,
   documentTitle,
-  saveStatus,
-  saveMessage,
+  connectionStatus,
+  wsMessage,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -99,15 +99,12 @@ export function Toolbar({
               {documentTitle}
             </span>
           )}
-          <div
-            className={`save-status save-status-${saveStatus}`}
-            title={saveMessage || undefined}
+          <p
+            className={`save-status ws-status-${connectionStatus}`}
+            title={wsMessage || undefined}
           >
-            {saveStatus === "loading" && "Loading document..."}
-            {saveStatus === "saving" && "Saving..."}
-            {saveStatus === "saved" && "All changes saved"}
-            {saveStatus === "failed" && "Save failed ⚠️"}
-          </div>
+            WebSocket: {connectionStatus}
+          </p>
         </div>
 
         {menuOpen && (

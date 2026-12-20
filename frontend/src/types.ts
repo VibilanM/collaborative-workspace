@@ -113,3 +113,38 @@ export type BoundingBox = {
   width: number;
   height: number;
 };
+
+export type OperationType =
+  | "element.created"
+  | "element.updated"
+  | "element.deleted";
+
+export type ElementOperation = {
+  type: OperationType;
+  operationId: string;
+  payload:
+    | { element: Shape }
+    | { elementId: string };
+};
+
+export type ServerMessage =
+  | {
+      type: "room.joined";
+      payload: {
+        documentId: string;
+        canvas: CanvasDocument;
+      };
+    }
+  | ElementOperation
+  | {
+      type: "operation.ack";
+      payload: {
+        operationId: string;
+      };
+    }
+  | {
+      type: "error";
+      payload: {
+        message: string;
+      };
+    };
