@@ -173,6 +173,47 @@ function broadcastToRoom(room, message, sender) {
     }
 }
 
+function applyOperation(shapes, message) {
+    const nextShapes = new Map(shapes);
+
+    switch (message.type) {
+        case "element.created": {
+            const element = message.payload.element;
+
+            if (nextShapes.has(element.id)) {
+                throw new Error("Element already exists");
+            }
+
+            nextShapes.set(element.id, element);
+            break;
+        }
+
+        case "element.updated": {
+            const element = message.payload.element;
+
+            if (!nextShapes.has(element.id)) {
+                throw new Error("Element does not exist");
+            }
+
+            nextShapes.set(element.id, element);
+            break;
+        }
+        
+        case "element.deleted": {
+            const element = message.payload.element;
+
+            if (!nextShapes.has(element.id)) {
+                throw new Error("Element does not exist");
+            }
+
+            nextShapes.delete(elementId);
+            break;
+        }
+    }
+
+    return nextShapes;
+}
+
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
