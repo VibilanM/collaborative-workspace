@@ -12,12 +12,15 @@ const MOCK_USERS = new Set([
 ]);
 
 async function getRoom(documentId, ownerId) {
-    if (roomLoads.has(documentId)) {
-        return rooms.get(documentId);
+    if (rooms.has(documentId)) {
+        const existing = rooms.get(documentId);
+        return existing.ownerId === ownerId ? existing : null;
     }
 
-    if (roomLoads.has(documentId)) {
-        return roomLoads.get(documentId);
+    const loadKey = `${documentId}:${ownerId}`;
+
+    if (roomLoads.has(loadKey)) {
+        return roomLoads.get(loadKey);
     }
 
     const loading = (async () => {
@@ -28,6 +31,11 @@ async function getRoom(documentId, ownerId) {
 
         if (!document) {
             return null;
+        }
+
+        if (rooms.has(documentId)) {
+            const existing = rooms.get(documentId);
+            return existing.ownerId === ownerId ? existing : null;
         }
 
         const room = {
@@ -48,13 +56,13 @@ async function getRoom(documentId, ownerId) {
         return room;
     })();
 
-    roomLoads.set(documentId, loading);
+    roomLoads.set(loadKey, loading);
 
     try {
         return await loading;
     }
     finally {
-        roomLoads.delete(documentId);
+        roomLoads.delete(loadKey);
     }
 }
 
@@ -71,7 +79,7 @@ function leaveRoom(ws) {
     room.saveQueue.finally(() => {
         if (
             room.clients.size === 0 &&
-            room.get(room.documentId) === room
+            rooms.get(room.documentId) === room
         ) {
             rooms.delete(room.documentId);
         }
@@ -200,9 +208,9 @@ function applyOperation(shapes, message) {
         }
         
         case "element.deleted": {
-            const element = message.payload.element;
+            const elementId = message.payload.elementId;
 
-            if (!nextShapes.has(element.id)) {
+            if (!nextShapes.has(elementId)) {
                 throw new Error("Element does not exist");
             }
 
@@ -304,6 +312,14 @@ export function initializeWebSocket(server) {
 
                 const message = JSON.parse(data.toString());
 
+                if (
+                    !message ||
+                    typeof message !== "object" ||
+                    Array.isArray(message)
+                ) {
+                    throw new Error("Invalid message format");
+                }
+
                 if (message.type === "room.join") {
                     const documentId = message.payload?.documentId;
 
@@ -318,6 +334,10 @@ export function initializeWebSocket(server) {
                         documentId,
                         ws.userId
                     );
+
+                    if (ws.readyState !== WebSocket.OPEN) {
+                        return;
+                    }
 
                     if (!room) {
                         throw new Error("Document not found or inaccessible");
