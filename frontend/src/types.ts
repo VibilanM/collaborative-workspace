@@ -127,14 +127,30 @@ export type ElementOperation = {
     | { elementId: string };
 };
 
+export type PresenceMessage =
+  | {
+      type: "user.joined";
+      payload: {
+        userId: string;
+      };
+    }
+  | {
+      type: "user.left";
+      payload: {
+        userId: string;
+      };
+    };
+
 export type ServerMessage =
   | {
       type: "room.joined";
       payload: {
         documentId: string;
         canvas: CanvasDocument;
+        onlineUsers: string[];
       };
     }
+  | PresenceMessage
   | ElementOperation
   | {
       type: "operation.ack";

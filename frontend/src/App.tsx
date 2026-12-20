@@ -33,6 +33,7 @@ import { Toolbar } from "./components/Toolbar";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
 import { JsonTab } from "./components/JsonTab";
+import OnlineUsers from "./components/OnlineUsers";
 import "./App.css";
 
 export default function App() {
@@ -62,6 +63,7 @@ export default function App() {
   const [connectionStatus, setConnectionStatus] = useState<
     "connecting" | "connected" | "disconnected" | "error"
   >("connecting");
+  const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
   const isConnected = connectionStatus === "connected";
 
   // Whiteboard Canvas State
@@ -309,11 +311,29 @@ export default function App() {
       case "room.joined": {
         const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
         setShapes(loadedShapes);
+        setOnlineUsers(message.payload.onlineUsers ?? []);
         setHistory([loadedShapes]);
         setHistoryIndex(0);
         setSelectedId(null);
         seenOperations.current.clear();
         setWsMessage("");
+        return;
+      }
+
+      case "user.joined": {
+        setOnlineUsers((currentUsers) => {
+          if (currentUsers.includes(message.payload.userId)) {
+            return currentUsers;
+          }
+          return [...currentUsers, message.payload.userId];
+        });
+        return;
+      }
+
+      case "user.left": {
+        setOnlineUsers((currentUsers) =>
+          currentUsers.filter((userId) => userId !== message.payload.userId)
+        );
         return;
       }
 
@@ -454,6 +474,7 @@ export default function App() {
 
     socket.onclose = () => {
       setConnectionStatus("disconnected");
+      setOnlineUsers([]);
     };
 
     socket.onerror = (error) => {
@@ -1346,6 +1367,9 @@ export default function App() {
         onBringToFront={handleBringToFront}
         onSendToBack={handleSendToBack}
       />
+
+      {/* Top Right Online Users Presence Panel */}
+      <OnlineUsers users={onlineUsers} />
 
       {/* Bottom Left Navigation Controls */}
       <BottomControls

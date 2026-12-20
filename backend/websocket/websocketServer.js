@@ -349,6 +349,18 @@ export function initializeWebSocket(server) {
         maxPayload: 1024 * 1024
     });
 
+    const heartbeatInterval = setInterval(() => {
+        for (const ws of wss.clients) {
+            if (!ws.isAlive) {
+                ws.terminate();
+                continue;
+            }
+
+            ws.isAlive = false;
+            ws.ping();
+        }
+    }, 30_000);
+
     wss.on("connection", (ws, request) => {
         const url = new URL(
             request.url,
@@ -364,6 +376,8 @@ export function initializeWebSocket(server) {
 
         ws.userId = userId;
         ws.room = null;
+
+        ws.isAlive = true;
 
         console.log(`Connected: ${userId}`);
 
@@ -494,6 +508,10 @@ export function initializeWebSocket(server) {
             }
         });
 
+        ws.on("pong", () => {
+            ws.isAlive = true;
+        });
+
         ws.on("close", () => {
             leaveRoom(ws);
         });
@@ -508,6 +526,10 @@ export function initializeWebSocket(server) {
 
     wss.on("error", error => {
         console.error("WebSocket server error:", error.message);
+    });
+
+    wss.on("close", () => {
+        clearInterval(heartbeatInterval);
     });
 
     return wss;
