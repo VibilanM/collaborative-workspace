@@ -5,7 +5,8 @@ import {
     listDocuments,
     getDocument,
     renameDocument,
-    deleteDocument
+    deleteDocument,
+    addCollaborator
 } from "../controllers/documentControllers.js";
 
 import {

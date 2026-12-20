@@ -112,6 +112,13 @@ async function addCollaborator(req, res) {
         });
     }
 
+    const userId = req.body?.userId;
+    if (typeof userId !== "string" || userId.trim().length === 0) {
+        return res.status(400).json({
+            error: "Valid userId is required"
+        });
+    }
+
     const document = await Document.findOneAndUpdate(
         {
             _id: req.params.id,

@@ -468,7 +468,9 @@ export function initializeWebSocket(server) {
                         return;
                     }
 
-                    leaveRoom(ws);
+                    if (ws.room) {
+                        leaveRoom(ws);
+                    }
 
                     const isFirstConnection = addConnectionToRoom(room, ws);
 
