@@ -24,6 +24,7 @@ import {
 } from "./utils/math";
 import { renderCanvas } from "./utils/renderer";
 import {
+  getCurrentUserId,
   listDocuments,
   createDocument,
   fetchDocument,
@@ -50,21 +51,25 @@ export default function App() {
 
   const isDevMode = previewMode === "DEV";
 
+  const [currentUserId, setCurrentUserId] = useState<string>(() =>
+    getCurrentUserId()
+  );
   const [documentId, setDocumentId] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get("documentId")
   );
 
   const [documentTitle, setDocumentTitle] = useState("");
   const [wsMessage, setWsMessage] = useState("");
-  const loadedDocIdRef = useRef<string | null>(null);
+  const loadedDocKeyRef = useRef<string | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const seenOperations = useRef(new Set<string>());
   const [connectionStatus, setConnectionStatus] = useState<
     "connecting" | "connected" | "disconnected" | "error"
   >("connecting");
+  const [roomJoined, setRoomJoined] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
-  const isConnected = connectionStatus === "connected";
+  const isConnected = connectionStatus === "connected" && roomJoined;
 
   // Whiteboard Canvas State
   const [shapes, setShapes] = useState<Shape[]>([]);
@@ -312,6 +317,7 @@ export default function App() {
         const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
         setShapes(loadedShapes);
         setOnlineUsers(message.payload.onlineUsers ?? []);
+        setRoomJoined(true);
         setHistory([loadedShapes]);
         setHistoryIndex(0);
         setSelectedId(null);
@@ -398,7 +404,8 @@ export default function App() {
 
   // Resolve document ID and metadata when workspace opens
   useEffect(() => {
-    if (documentId && loadedDocIdRef.current === documentId) {
+    const docKey = documentId ? `${currentUserId}:${documentId}` : null;
+    if (docKey && loadedDocKeyRef.current === docKey) {
       return;
     }
 
@@ -424,13 +431,14 @@ export default function App() {
           if (cancelled) return;
           targetId = result._id;
           const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set("userId", currentUserId);
           nextUrl.searchParams.set("documentId", targetId!);
           window.history.replaceState(null, "", nextUrl.toString());
         }
 
         if (cancelled) return;
 
-        loadedDocIdRef.current = targetId;
+        loadedDocKeyRef.current = `${currentUserId}:${targetId}`;
         if (!documentId && targetId) {
           setDocumentId(targetId);
         }
@@ -439,6 +447,10 @@ export default function App() {
       } catch (error) {
         if (cancelled) return;
         setConnectionStatus("error");
+        setRoomJoined(false);
+        setDocumentTitle("");
+        setShapes([]);
+        setOnlineUsers([]);
         setWsMessage("Could not load document metadata.");
         console.error(error);
       }
@@ -449,13 +461,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [documentId]);
+  }, [documentId, currentUserId]);
 
   // 6B. Connect WebSocket and join document room (replaces full-canvas autosave)
   useEffect(() => {
     if (!documentId) return;
 
-    const socket = createSocket(documentId);
+    const socket = createSocket(documentId, currentUserId);
     socketRef.current = socket;
 
     socket.onopen = () => {
@@ -474,12 +486,14 @@ export default function App() {
 
     socket.onclose = () => {
       setConnectionStatus("disconnected");
+      setRoomJoined(false);
       setOnlineUsers([]);
     };
 
     socket.onerror = (error) => {
       console.error("WebSocket error:", error);
       setConnectionStatus("error");
+      setRoomJoined(false);
     };
 
     return () => {
@@ -488,7 +502,26 @@ export default function App() {
         socketRef.current = null;
       }
     };
-  }, [documentId, handleServerMessage]);
+  }, [documentId, currentUserId, handleServerMessage]);
+
+  function handleSwitchUser(nextUserId: string) {
+    if (nextUserId === currentUserId) return;
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set("userId", nextUserId);
+    nextUrl.searchParams.delete("documentId");
+    window.history.replaceState(null, "", nextUrl.toString());
+
+    loadedDocKeyRef.current = null;
+    setCurrentUserId(nextUserId);
+    setDocumentId(null);
+    setDocumentTitle("");
+    setShapes([]);
+    setSelectedId(null);
+    setOnlineUsers([]);
+    setRoomJoined(false);
+    setConnectionStatus("connecting");
+    setWsMessage("");
+  }
 
   // Save in-place text shape
   const handleSaveText = useCallback(
@@ -1349,11 +1382,13 @@ export default function App() {
         documentTitle={documentTitle}
         connectionStatus={connectionStatus}
         wsMessage={wsMessage}
+        currentUserId={currentUserId}
+        onSwitchUser={handleSwitchUser}
       />
 
-      {!isConnected && (
+      {(!isConnected || wsMessage) && (
         <div className="offline-banner">
-          Editing disabled while WebSocket is {connectionStatus}.
+          {wsMessage || `Editing disabled while WebSocket is ${connectionStatus}.`}
         </div>
       )}
 

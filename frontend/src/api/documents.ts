@@ -2,15 +2,24 @@ import type { CanvasDocument } from "../types";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8001";
 
-const headers = {
-    "Content-Type": "application/json",
-    "x-user-id": "user-123",
-};
+export function getCurrentUserId(): string {
+    return (
+        new URLSearchParams(window.location.search).get("userId") ||
+        "user-123"
+    );
+}
+
+function getHeaders() {
+    return {
+        "Content-Type": "application/json",
+        "x-user-id": getCurrentUserId(),
+    };
+}
 
 export async function listDocuments() {
     const response = await fetch(
         `${API_URL}/documents`,
-        { headers }
+        { headers: getHeaders() }
     );
 
     if (!response.ok) {
@@ -25,7 +34,7 @@ export async function createDocument(title: string) {
         `${API_URL}/documents`,
         {
             method: "POST",
-            headers,
+            headers: getHeaders(),
             body: JSON.stringify({ title }),
         }
     );
@@ -40,7 +49,7 @@ export async function createDocument(title: string) {
 export async function fetchDocument(id: string) {
     const response = await fetch(
         `${API_URL}/documents/${id}`,
-        { headers }
+        { headers: getHeaders() }
     );
 
     if (!response.ok) {
@@ -58,7 +67,7 @@ export async function saveCanvas(
         `${API_URL}/documents/${id}/canvas`,
         {
             method: "PATCH",
-            headers,
+            headers: getHeaders(),
             body: JSON.stringify(canvas),
         }
     );

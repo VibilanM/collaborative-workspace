@@ -34,6 +34,8 @@ interface ToolbarProps {
   documentTitle?: string;
   connectionStatus: "connecting" | "connected" | "disconnected" | "error";
   wsMessage?: string;
+  currentUserId: string;
+  onSwitchUser: (userId: string) => void;
 }
 
 export function Toolbar({
@@ -50,6 +52,8 @@ export function Toolbar({
   documentTitle,
   connectionStatus,
   wsMessage,
+  currentUserId,
+  onSwitchUser,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -201,8 +205,19 @@ export function Toolbar({
         })}
       </nav>
 
-      {/* Top Right Mode Pill */}
+      {/* Top Right User Switcher & Mode Pill */}
       <div className="top-right-panel">
+        <select
+          className="user-switcher"
+          value={currentUserId}
+          onChange={(e) => onSwitchUser(e.target.value)}
+          aria-label="Switch mock user"
+          title="Switch active mock user"
+        >
+          <option value="user-123">user-123</option>
+          <option value="user-456">user-456</option>
+        </select>
+
         <div className={`mode-badge ${isDevMode ? "dev-badge" : "prod-badge"}`}>
           <span className="mode-dot" />
           <span className="mode-text">
