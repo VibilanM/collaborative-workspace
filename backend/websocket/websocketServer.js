@@ -1,4 +1,64 @@
 import { WebSocketServer, WebSocket } from "ws";
+import mongoose from "mongoose";
+
+import Document from "../models/document.model.js";
+
+const rooms = new Map();
+const roomLoads = new Map();
+
+const MOCK_USERS = new Set([
+    "user-123",
+    "user-456"
+]);
+
+async function getRoom(documentId, ownerId) {
+    if (roomLoads.has(documentId)) {
+        return rooms.get(documentId);
+    }
+
+    if (roomLoads.has(documentId)) {
+        return roomLoads.get(documentId);
+    }
+
+    const loading = (async () => {
+        const document = await Document.findOne({
+            _id: documentId,
+            ownerId
+        });
+
+        if (!document) {
+            return null;
+        }
+
+        const room = {
+            documentId,
+            ownerId,
+            clients: new Set(),
+            shapes: new Map(
+                (document.canvas?.shapes || []).map(
+                    shape => [shape.id, shape]
+                )
+            ),
+            processedOperations: new Set(),
+            saveQueue: Promise.resolve()
+        };
+
+        rooms.set(documentId, room);
+
+        return room;
+    })();
+
+    roomLoads.set(documentId, loading);
+
+    try {
+        return await loading;
+    }
+    finally {
+        roomLoads.delete(documentId);
+    }
+}
+
+
 
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
