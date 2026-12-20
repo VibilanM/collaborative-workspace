@@ -58,7 +58,25 @@ async function getRoom(documentId, ownerId) {
     }
 }
 
+function leaveRoom(ws) {
+    const room = ws.room;
 
+    if (!room) return;
+
+    room.clients.delete(ws);
+    ws.room = null;
+
+    console.log(`Client left document ${room.documentId}`);
+
+    room.saveQueue.finally(() => {
+        if (
+            room.clients.size === 0 &&
+            room.get(room.documentId) === room
+        ) {
+            rooms.delete(room.documentId);
+        }
+    });
+}
 
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
