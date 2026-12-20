@@ -78,6 +78,54 @@ function leaveRoom(ws) {
     });
 }
 
+function isNumber(value) {
+    return (
+        typeof value === "number" &&
+        Number.isFinite(value)
+    );
+}
+
+function isValidShape(shape) {
+    if (!shape ||
+        typeof shape !== "object" ||
+        typeof shape.id !== "string" ||
+        shape.id.length === 0
+    ) {
+        return false;
+    }
+
+    if (shape.type === "rectangle") {
+        return (
+            isNumber(shape.x) &&
+            isNumber(shape.y) &&
+            isNumber(shape.width) &&
+            isNumber(shape.height) &&
+            shape.width >= 0 &&
+            shape.height >= 0
+        );
+    }
+
+    if (shape.type === "circle") {
+        return (
+            isNumber(shape.x) &&
+            isNumber(shape.y) &&
+            isNumber(shape.radius) &&
+            shape.radius >= 0
+        );
+    }
+
+    if (shape.type === "line") {
+        return (
+            isNumber(shape.x1) &&
+            isNumber(shape.y1) &&
+            isNumber(shape.x2) &&
+            isNumber(shape.y2)
+        );
+    }
+
+    return false;
+}
+
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
