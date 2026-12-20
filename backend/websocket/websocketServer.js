@@ -214,6 +214,63 @@ function applyOperation(shapes, message) {
     return nextShapes;
 }
 
+async function processOperation(room, ws, message) {
+    const task = room.saveQueue.then(async () => {
+        if (room.processedOperations.has(message.operationId)) {
+            sendMessage(ws, {
+                type: "operation.ack",
+                payload: {
+                    operationId: message.operationId
+                }
+            });
+
+            return;
+        }
+
+        const nextShapes = applyOperation(room.shapes, message);
+
+        const result = await Document.updateOne(
+            {
+                _id: room.documentId,
+                ownerId: room.ownerId
+            },
+            {
+                $set: {
+                    "canvas.version": 1,
+                    "canvas.shapes": [...nextShapes.values()]
+                }
+            }
+        );
+
+        if (result.matchedCount !== 1) {
+            throw new Error("Document no longer exists");
+        }
+
+        room.shapes = nextShapes;
+
+        room.processedOperations.add(message.operationId);
+
+        const acceptedOperation = {
+            type: message.type,
+            operationId: message.operationId,
+            payload: message.payload
+        };
+
+        broadcastToRoom(room, acceptedOperation, ws);
+
+        sendMessage(ws, {
+            type: "operation.ack",
+            payload: {
+                operationId: message.operationId
+            }
+        });
+    });
+
+    room.saveQueue = task.catch(() => {});
+
+    return task;
+}
+
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
@@ -222,77 +279,138 @@ export function initializeWebSocket(server) {
     });
 
     wss.on("connection", (ws, request) => {
-        console.log("New WebSocket connection");
+        const url = new URL(
+            request.url,
+            "http://localhost"
+        );
 
-        ws.on("message", (data, isBinary) => {
+        const userId = url.searchParams.get("userId");
+
+        if (!MOCK_USERS.has(userId)) {
+            ws.close(1008, "Unauthorized");
+            return;
+        }
+
+        ws.userId = userId;
+        ws.room = null;
+
+        console.log(`Connected: ${userId}`);
+
+        ws.on("message", async (data, isBinary) => {
             try {
                 if (isBinary) {
-                    ws.send(JSON.stringify({
-                        type: "error",
-                        payload: {
-                            message: "Binary messages are not supported"
-                        }
-                    }));
-                    return;
+                    throw new Error("Binary messages unsupported");
                 }
-                
+
                 const message = JSON.parse(data.toString());
 
-                if (
-                    !message ||
-                    typeof message !== "object" ||
-                    Array.isArray(message) ||
-                    message.type !== "echo" ||
-                    typeof message.payload?.text !== "string"
-                ) {
-                    ws.send(JSON.stringify({
-                        type: "error",
+                if (message.type === "room.join") {
+                    const documentId = message.payload?.documentId;
+
+                    if (
+                        typeof documentId !== "string" ||
+                        !mongoose.isValidObjectId(documentId)
+                    ) {
+                        throw new Error("Invalid document ID");
+                    }
+
+                    const room = await getRoom(
+                        documentId,
+                        ws.userId
+                    );
+
+                    if (!room) {
+                        throw new Error("Document not found or inaccessible");
+                    }
+
+                    if (ws.room === room) {
+                        sendMessage(ws, {
+                            type: "room.joined",
+                            payload: {
+                                documentId,
+                                canvas: {
+                                    version: 1,
+                                    shapes: [...room.shapes.values()]
+                                }
+                            }
+                        });
+
+                        return;
+                    }
+
+                    leaveRoom(ws);
+
+                    room.clients.add(ws);
+                    ws.room = room;
+
+                    sendMessage(ws, {
+                        type: "room.joined",
                         payload: {
-                            message: "Invalid message format"
+                            documentId,
+                            canvas: {
+                                version: 1,
+                                shapes: [...room.shapes.values()]
+                            }
                         }
-                    }));
+                    });
+
+                    console.log(
+                        `${userId} joined ${documentId}`
+                    );
+
                     return;
                 }
 
-                const response = {
-                    type: "echo",
-                    payload: {
-                        text: message.payload.text
-                    },
-                    timestamp: new Date().toString()
-                };
+                if (
+                    message.type === "element.created" ||
+                    message.type === "element.updated" ||
+                    message.type === "element.deleted"
+                ) {
+                    if (!ws.room) {
+                        throw new Error("Join a room first");
+                    }
 
-                ws.send(JSON.stringify(response));
-            }
-            catch(error) {
-                console.error("Message processing error:", error)
+                    if (!validateOperation(message)) {
+                        throw new Error("Invalid operation");
+                    }
 
-                if (ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify({
-                        type: "error",
-                        payload: {
-                            message: "Unable to process message"
-                        }
-                    }));
+                    await processOperation(
+                        ws.room,
+                        ws,
+                        message
+                    );
+
+                    return;
                 }
+
+                throw new Error("Unknown message type");
+
+            } catch (error) {
+                console.error("WebSocket message error:", error.message);
+
+                sendMessage(ws, {
+                    type: "error",
+                    payload: {
+                        message: error.message
+                    }
+                });
             }
         });
 
-        ws.on("close", (code, reason) => {
-            console.log(`Websocket disconnected: ${code} ${reason.toString()}`);
+        ws.on("close", () => {
+            leaveRoom(ws);
         });
 
-        ws.on("error", (error) => {
-            console.error("Websocket connection error:", error.message);
-        });
-
-        ws.on("pong", () => {
-            console.log("Websocket pong received.");
+        ws.on("error", error => {
+            console.error(
+                "WebSocket connection error:",
+                error.message
+            );
         });
     });
 
-    wss.on("error", (error) => {
-        console.error("WebSocket server error:", error);
+    wss.on("error", error => {
+        console.error("WebSocket server error:", error.message);
     });
 
     return wss;
