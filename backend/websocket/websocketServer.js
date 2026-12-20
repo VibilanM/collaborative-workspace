@@ -95,19 +95,41 @@ function leaveRoom(ws) {
 
     if (!room) return;
 
+    const userId = ws.userId;
+
     room.clients.delete(ws);
+
+    const userConnections = room.connectionsByUser.get(userId);
+
+    if (userConnections) {
+        userConnections.delete(ws);
+
+        if (userConnections.size === 0) {
+            room.connectionsByUser.delete(userId);
+
+            broadcastToRoom(room, {
+                type: "user.left",
+                payload: {
+                    userId
+                }
+            });
+        }
+    }
+
     ws.room = null;
 
     console.log(`Client left document ${room.documentId}`);
 
-    room.saveQueue.finally(() => {
-        if (
-            room.clients.size === 0 &&
-            rooms.get(room.documentId) === room
-        ) {
-            rooms.delete(room.documentId);
-        }
-    });
+    if (room.clients.size === 0) {
+        room.saveQueue.finally(() => {
+            if (
+                room.clients.size === 0 &&
+                rooms.get(room.documentId) === room
+            ) {
+                rooms.delete(room.documentId);
+            }
+        });
+    }
 }
 
 function isNumber(value) {
