@@ -126,6 +126,37 @@ function isValidShape(shape) {
     return false;
 }
 
+function validateOperation(message) {
+    if (
+        !message ||
+        typeof message !== "object" ||
+        typeof message.operationId !== "string" ||
+        message.operationId.length < 1 ||
+        message.operationId.length > 128 ||
+        !message.payload ||
+        typeof message.payload !== "object"
+    ) {
+        return false;
+    }
+
+    if (message.type === "element.created") {
+        return isValidShape(message.payload.element);
+    }
+
+    if (message.type === "element.updated") {
+        return isValidShape(message.payload.element);
+    }
+
+    if (message.type === "element.deleted") {
+        return (
+            typeof message.payload.elementId === "string" &&
+            message.payload.elementId.length > 0 
+        );
+    }
+
+    return false;
+}
+
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
