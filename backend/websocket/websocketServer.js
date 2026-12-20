@@ -11,6 +11,29 @@ const MOCK_USERS = new Set([
     "user-456"
 ]);
 
+function getOnlineUsers(room) {
+  return [...room.connectionsByUser.keys()];
+}
+
+function addConnectionToRoom(room, ws) {
+    const userId = ws.userId;
+
+    let userConnections = room.connectionsByUser.get(userId);
+
+    const isFirstConnection = !userConnections;
+
+    if (!userConnections) {
+        userConnections = new Set();
+        room.connectionsByUser.set(userId, userConnections);
+    }
+
+    userConnections.add(ws);
+    room.clients.add(ws);
+    ws.room = room;
+
+    return isFirstConnection;
+}
+
 async function getRoom(documentId, ownerId) {
     if (rooms.has(documentId)) {
         const existing = rooms.get(documentId);
@@ -42,6 +65,7 @@ async function getRoom(documentId, ownerId) {
             documentId,
             ownerId,
             clients: new Set(),
+            connectionsByUser: new Map(),
             shapes: new Map(
                 (document.canvas?.shapes || []).map(
                     shape => [shape.id, shape]
@@ -364,11 +388,12 @@ export function initializeWebSocket(server) {
                         sendMessage(ws, {
                             type: "room.joined",
                             payload: {
-                                documentId,
+                                documentId: room.documentId,
                                 canvas: {
                                     version: 1,
                                     shapes: [...room.shapes.values()]
-                                }
+                                },
+                                onlineUsers: getOnlineUsers(room)
                             }
                         });
 
@@ -377,19 +402,32 @@ export function initializeWebSocket(server) {
 
                     leaveRoom(ws);
 
-                    room.clients.add(ws);
-                    ws.room = room;
+                    const isFirstConnection = addConnectionToRoom(room, ws);
 
                     sendMessage(ws, {
                         type: "room.joined",
                         payload: {
-                            documentId,
+                            documentId: room.documentId,
                             canvas: {
                                 version: 1,
                                 shapes: [...room.shapes.values()]
-                            }
+                            },
+                            onlineUsers: getOnlineUsers(room)
                         }
                     });
+
+                    if (isFirstConnection) {
+                        broadcastToRoom(
+                            room,
+                            {
+                                type: "user.joined",
+                                payload: {
+                                    userId: ws.userId
+                                }
+                            },
+                            ws
+                        );
+                    }
 
                     console.log(
                         `${userId} joined ${documentId}`
