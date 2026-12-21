@@ -1,6 +1,6 @@
 import { WebSocketServer, WebSocket } from "ws";
 import mongoose from "mongoose";
-import { publishDocumentUpdate } from "../config/redis.js";
+import { SERVER_INSTANCE_ID, publishDocumentUpdate } from "../config/redis.js";
 
 import Document from "../models/document.model.js";
 
@@ -388,6 +388,51 @@ async function processOperation(room, ws, message) {
     return task;
 }
 
+export function handleRemoteDocumentEvent(event) {
+    if (!event || event.instanceId === SERVER_INSTANCE_ID) {
+        return;
+    }
+
+    const room = rooms.get(event.documentId);
+    if (!room || room.clients.size === 0) {
+        return;
+    }
+
+    if (event.type === "cursor.moved") {
+        broadcastToRoom(room, {
+            type: "cursor.moved",
+            payload: event.payload
+        });
+        return;
+    }
+
+    if (
+        event.type === "element.created" ||
+        event.type === "element.updated" ||
+        event.type === "element.deleted"
+    ) {
+        room.saveQueue = room.saveQueue
+            .catch(() => {})
+            .then(() => {
+                if (room.processedOperations.has(event.operationId)) {
+                    return;
+                }
+
+                room.shapes = applyOperation(room.shapes, event);
+                room.processedOperations.add(event.operationId);
+
+                broadcastToRoom(room, {
+                    type: event.type,
+                    operationId: event.operationId,
+                    payload: event.payload
+                });
+            })
+            .catch((err) => {
+                console.error("Failed to apply remote operation:", err.message);
+            });
+    }
+}
+
 export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
@@ -566,6 +611,18 @@ export function initializeWebSocket(server) {
                         },
                         ws
                     );
+
+                    publishDocumentUpdate(ws.room.documentId, {
+                        source: "websocket",
+                        type: "cursor.moved",
+                        payload: {
+                            userId: ws.userId,
+                            x,
+                            y
+                        }
+                    }).catch((err) => {
+                        console.error("Failed to publish cursor to Redis:", err.message);
+                    });
 
                     return;
                 }

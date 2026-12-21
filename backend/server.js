@@ -4,8 +4,12 @@ import { createServer } from "node:http";
 
 import app from "./app.js";
 import connectDB from "./config/database.js";
-import { initializeWebSocket } from "./websocket/websocketServer.js";
-import { connectRedis, disconnectRedis } from "./config/redis.js";
+import { handleRemoteDocumentEvent, initializeWebSocket } from "./websocket/websocketServer.js";
+import {
+    connectRedis,
+    disconnectRedis,
+    subscribeToDocumentUpdates
+} from "./config/redis.js";
 
 const PORT = process.env.PORT || 8001;
 
@@ -18,6 +22,8 @@ async function startServer() {
         const server = createServer(app);
 
         const wss = initializeWebSocket(server);
+
+        await subscribeToDocumentUpdates(handleRemoteDocumentEvent);
 
         server.listen(PORT, () => {
             console.log(`HTTP server running on port ${PORT}`);

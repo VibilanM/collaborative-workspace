@@ -59,7 +59,7 @@ export async function subscribeToDocumentUpdates(onEvent) {
             onEvent(event, channel);
         }
         catch (error) {
-            console.error("Invalid Redis event payload:", err.message);
+            console.error("Invalid Redis event payload:", error.message);
         }
     });
 }

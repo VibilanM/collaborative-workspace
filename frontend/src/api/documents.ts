@@ -1,6 +1,15 @@
 import type { CanvasDocument } from "../types";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8001";
+const DEFAULT_API_URL = import.meta.env.VITE_API_URL || "http://localhost:8001";
+
+function getApiUrl(): string {
+    const params = new URLSearchParams(window.location.search);
+    const port = params.get("apiPort") || params.get("wsPort");
+    if (port) {
+        return `http://localhost:${port}`;
+    }
+    return DEFAULT_API_URL;
+}
 
 export class ApiError extends Error {
     status: number;
@@ -28,7 +37,7 @@ function getHeaders() {
 
 export async function listDocuments() {
     const response = await fetch(
-        `${API_URL}/documents`,
+        `${getApiUrl()}/documents`,
         { headers: getHeaders() }
     );
 
@@ -44,7 +53,7 @@ export async function listDocuments() {
 
 export async function createDocument(title: string) {
     const response = await fetch(
-        `${API_URL}/documents`,
+        `${getApiUrl()}/documents`,
         {
             method: "POST",
             headers: getHeaders(),
@@ -64,7 +73,7 @@ export async function createDocument(title: string) {
 
 export async function fetchDocument(id: string) {
     const response = await fetch(
-        `${API_URL}/documents/${id}`,
+        `${getApiUrl()}/documents/${id}`,
         { headers: getHeaders() }
     );
 
@@ -83,7 +92,7 @@ export async function saveCanvas(
     canvas: CanvasDocument
 ) {
     const response = await fetch(
-        `${API_URL}/documents/${id}/canvas`,
+        `${getApiUrl()}/documents/${id}/canvas`,
         {
             method: "PATCH",
             headers: getHeaders(),

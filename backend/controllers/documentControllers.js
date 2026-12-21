@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Document from "../models/document.model.js";
+import { publishDocumentUpdate } from "../config/redis.js";
 
 function validId(id) {
     return mongoose.isValidObjectId(id);
@@ -95,7 +96,7 @@ async function renameDocument(req, res) {
         });
     }
     catch (err) {
-        console.error("Failed to publish canvas.saved to Redis:", err.message);
+        console.error("Failed to publish document.renamed to Redis:", err.message);
     }
 
     return res.status(200).json(document);

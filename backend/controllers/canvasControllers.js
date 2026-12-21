@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Document from "../models/document.model.js";
+import { publishDocumentUpdate } from "../config/redis.js";
 
 export async function saveCanvas(req, res) {
     const { id } = req.params;
