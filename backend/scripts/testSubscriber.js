@@ -13,5 +13,5 @@ console.log("Subscriber connected. Watiing for messages on 'test:channel'...");
 
 await subscriber.subscribe("test:channel", (rawMessage, channel) => {
     const parsed = JSON.parse(rawMessage);
-    console.log(`[${channel}] Received: ${parsed}`);
+    console.log(`[${channel}] Received:`, parsed);
 });
