@@ -11,7 +11,7 @@ subscriber.on("error", (err) => {
 await subscriber.connect();
 console.log("Document observer listening on pattern 'document:*'...");
 
-await subscriber.pSubscribe("document:*", (rawMesssage, channel) => {
+await subscriber.pSubscribe("document:*", (rawMessage, channel) => {
     const event = JSON.parse(rawMessage);
     console.log(`\n[${event.publishedAt}] ${channel} | source=${event.source} | type=${event.type}`);
     console.log(JSON.stringify(event.payload, null, 2));

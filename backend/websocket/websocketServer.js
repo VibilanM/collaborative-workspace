@@ -1,5 +1,6 @@
 import { WebSocketServer, WebSocket } from "ws";
 import mongoose from "mongoose";
+import { publishDocumentUpdate } from "../config/redis.js";
 
 import Document from "../models/document.model.js";
 
