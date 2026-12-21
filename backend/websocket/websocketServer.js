@@ -361,6 +361,19 @@ async function processOperation(room, ws, message) {
 
         broadcastToRoom(room, acceptedOperation, ws);
 
+        try {
+            await publishDocumentUpdate(room.documentId, {
+                source: "websocket",
+                userId: ws.userId,
+                type: message.type,
+                operationId: message.operationId,
+                payload: message.payload
+            });
+        }
+        catch (err) {
+            console.log("Failed to publish WebSocket event to Redis:", err.message);
+        }
+
         sendMessage(ws, {
             type: "operation.ack",
             payload: {

@@ -83,6 +83,21 @@ async function renameDocument(req, res) {
         return notFound(res);
     }
 
+    try {
+        await publishDocumentUpdate(document._id.toString(), {
+            source: "rest",
+            userId: req.user.id,
+            type: "document.renamed",
+            payload: {
+                shapesCount: document.canvas?.shapes?.length ?? 0,
+                updatedAt: document.updatedAt
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish canvas.saved to Redis:", err.message);
+    }
+
     return res.status(200).json(document);
 }
 

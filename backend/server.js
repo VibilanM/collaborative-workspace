@@ -5,12 +5,15 @@ import { createServer } from "node:http";
 import app from "./app.js";
 import connectDB from "./config/database.js";
 import { initializeWebSocket } from "./websocket/websocketServer.js";
+import { connectRedis, disconnectRedis } from "./config/redis.js";
 
 const PORT = process.env.PORT || 8001;
 
 async function startServer() {
     try {
         await connectDB();
+
+        await connectRedis();
 
         const server = createServer(app);
 
@@ -33,6 +36,7 @@ async function startServer() {
                     try {
                         const mongoose = await import("mongoose");
                         await mongoose.default.disconnect();
+                        await disconnectRedis();
                         process.exit(0);
                     }
                     catch (error) {

@@ -35,6 +35,21 @@ export async function saveCanvas(req, res) {
         });
     }
 
+    try {
+        await publishDocumentUpdate(document._id.toString(), {
+            source: "rest",
+            userId: req.user.id,
+            type: "canvas.saved",
+            payload: {
+                shapesCount: document.canvas?.shapes?.length ?? 0,
+                updatedAt: document.updatedAt
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish canvas.saved to Redis:", err.message);
+    }
+
     return res.status(200).json({
         message: "Canvas saved",
         document: document
