@@ -122,6 +122,7 @@ export type OperationType =
 export type ElementOperation = {
   type: OperationType;
   operationId: string;
+  version?: number;
   payload:
     | { element: Shape }
     | { elementId: string };
@@ -170,8 +171,17 @@ export type ServerMessage =
       type: "room.joined";
       payload: {
         documentId: string;
+        version?: number;
         canvas: CanvasDocument;
         onlineUsers: string[];
+      };
+    }
+  | {
+      type: "sync.snapshot";
+      payload: {
+        documentId: string;
+        version: number;
+        canvas: CanvasDocument;
       };
     }
   | CursorMessage
@@ -181,6 +191,7 @@ export type ServerMessage =
       type: "operation.ack";
       payload: {
         operationId: string;
+        version?: number;
       };
     }
   | {

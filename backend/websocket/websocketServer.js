@@ -356,12 +356,15 @@ async function processOperation(room, ws, message) {
         }
 
         const nextVersion = room.version + 1;
+        const versionFilter = room.version === 0
+            ? { $or: [{ version: 0 }, { version: { $exists: false } }, { version: null }] }
+            : { version: room.version };
 
         const result = await Document.updateOne(
             {
                 _id: room.documentId,
                 ownerId: room.ownerId,
-                version: room.version
+                ...versionFilter
             },
             {
                 $set: {
@@ -373,12 +376,18 @@ async function processOperation(room, ws, message) {
         );
 
         if (result.matchedCount !== 1) {
+            const expectedRoomVersion = room.version;
+            const latest = await Document.findById(room.documentId);
+            if (latest) {
+                room.version = latest.version ?? 0;
+                room.shapes = new Map((latest.canvas?.shapes || []).map(shape => [shape.id, shape]));
+            }
             logSyncEvent("rejected", {
                 documentId: room.documentId,
                 operationId: message.operationId,
                 userId: ws.userId,
                 reason: "version_conflict_or_missing_document",
-                expectedRoomVersion: room.version
+                expectedRoomVersion
             });
             throw new Error("Document version conflict; please resync");
         }
@@ -495,7 +504,7 @@ export function handleRemoteDocumentEvent(event) {
                         documentId: room.documentId,
                         expectedVersion: room.version + 1,
                         receivedVersion: event.version,
-                        serverInsanceId: SERVER_INSTANCE_ID
+                        serverInstanceId: SERVER_INSTANCE_ID
                     });
                     
                     const latest = await Document.findById(room.documentId);
@@ -743,8 +752,12 @@ export function initializeWebSocket(server) {
                 throw new Error("Unknown message type");
 
             } catch (error) {
-                console.error("WebSocket message error:", error.message);
-
+                logSyncEvent("rejected", {
+                    documentId: ws.room?.documentId ?? null,
+                    userId: ws.userId,
+                    reason: error.message
+                });
+                
                 sendMessage(ws, {
                     type: "error",
                     payload: {

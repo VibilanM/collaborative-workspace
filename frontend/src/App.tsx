@@ -67,6 +67,12 @@ export default function App() {
 
   const socketRef = useRef<WebSocket | null>(null);
   const seenOperations = useRef(new Set<string>());
+  const docVersionRef = useRef<number>(0);
+  const isRecoveringRef = useRef(false);
+  const documentIdRef = useRef<string | null>(documentId);
+  useEffect(() => {
+    documentIdRef.current = documentId;
+  }, [documentId]);
   const reconnectTimerRef = useRef<number | null>(null);
   const lastCursorSentAtRef = useRef(0);
   const pendingCursorRef = useRef<{ x: number; y: number } | null>(null);
@@ -322,11 +328,52 @@ export default function App() {
     }
   }, [triggerRender]);
 
+  const recoverFromSnapshot = useCallback(async () => {
+    const activeDocId = documentIdRef.current;
+    if (!activeDocId || isRecoveringRef.current) return;
+
+    isRecoveringRef.current = true;
+    setConnectionStatus("syncing");
+    setWsMessage("Version gap detected. Recovering latest snapshot...");
+
+    try {
+      const latestDoc = await fetchDocument(activeDocId);
+      if (documentIdRef.current !== activeDocId) return;
+
+      const recoveredShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
+      const recoveredVersion = latestDoc.version ?? 0;
+
+      docVersionRef.current = recoveredVersion;
+      seenOperations.current.clear();
+      setShapes(recoveredShapes);
+      setHistory([recoveredShapes]);
+      setHistoryIndex(0);
+      setSelectedId(null);
+      setConnectionStatus("connected");
+      setWsMessage("");
+
+      console.info(
+        JSON.stringify({
+          outcome: "snapshot_recovered",
+          documentId: activeDocId,
+          recoveredVersion,
+          shapesCount: recoveredShapes.length,
+        })
+      );
+    } catch (error) {
+      console.error("Snapshot recovery failed:", error);
+      setWsMessage("Failed to recover snapshot. Retrying...");
+    } finally {
+      isRecoveringRef.current = false;
+    }
+  }, []);
+
   // 5. Handle incoming WebSocket messages
   const handleServerMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
       case "room.joined": {
         const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
+        docVersionRef.current = message.payload.version ?? 0;
         setShapes(loadedShapes);
         setOnlineUsers(message.payload.onlineUsers ?? []);
         setRemoteCursors({});
@@ -335,6 +382,19 @@ export default function App() {
         setHistoryIndex(0);
         setSelectedId(null);
         seenOperations.current.clear();
+        setWsMessage("");
+        return;
+      }
+
+      case "sync.snapshot": {
+        const recoveredShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
+        docVersionRef.current = message.payload.version ?? 0;
+        setShapes(recoveredShapes);
+        setHistory([recoveredShapes]);
+        setHistoryIndex(0);
+        setSelectedId(null);
+        seenOperations.current.clear();
+        setConnectionStatus("connected");
         setWsMessage("");
         return;
       }
@@ -377,17 +437,68 @@ export default function App() {
       }
 
       case "operation.ack": {
+        const ackVersion = message.payload.version;
+        if (typeof ackVersion === "number") {
+          if (ackVersion > docVersionRef.current + 1) {
+            console.warn(
+              JSON.stringify({
+                outcome: "gap_detected",
+                source: "operation.ack",
+                expectedVersion: docVersionRef.current + 1,
+                receivedVersion: ackVersion,
+                operationId: message.payload.operationId,
+              })
+            );
+            void recoverFromSnapshot();
+            return;
+          }
+          if (ackVersion > docVersionRef.current) {
+            docVersionRef.current = ackVersion;
+          }
+        }
         return;
       }
 
       case "element.created":
       case "element.updated":
       case "element.deleted": {
-        if (seenOperations.current.has(message.operationId)) {
+        const opVersion = message.version;
+
+        if (
+          seenOperations.current.has(message.operationId) ||
+          (typeof opVersion === "number" && opVersion <= docVersionRef.current)
+        ) {
+          console.info(
+            JSON.stringify({
+              outcome: "duplicate",
+              operationId: message.operationId,
+              version: opVersion,
+              currentVersion: docVersionRef.current,
+            })
+          );
+          return;
+        }
+
+        if (
+          typeof opVersion === "number" &&
+          opVersion > docVersionRef.current + 1
+        ) {
+          console.warn(
+            JSON.stringify({
+              outcome: "gap_detected",
+              expectedVersion: docVersionRef.current + 1,
+              receivedVersion: opVersion,
+              operationId: message.operationId,
+            })
+          );
+          void recoverFromSnapshot();
           return;
         }
 
         seenOperations.current.add(message.operationId);
+        if (typeof opVersion === "number") {
+          docVersionRef.current = opVersion;
+        }
 
         if (message.type === "element.created") {
           const { element } = message.payload as { element: Shape };
@@ -430,10 +541,13 @@ export default function App() {
       case "error": {
         console.error("Server rejected operation:", message.payload.message);
         setWsMessage(message.payload.message);
+        if (message.payload.message.toLowerCase().includes("conflict")) {
+          void recoverFromSnapshot();
+        }
         return;
       }
     }
-  }, []);
+  }, [recoverFromSnapshot]);
 
   // Resolve a document ID when none is present in the URL
   useEffect(() => {
@@ -520,6 +634,7 @@ export default function App() {
         if (!isEffectActive) return;
 
         setDocumentTitle(latestDoc.title || "Untitled Whiteboard");
+        docVersionRef.current = latestDoc.version ?? 0;
         const persistedShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
         setShapes(persistedShapes);
         setHistory([persistedShapes]);
