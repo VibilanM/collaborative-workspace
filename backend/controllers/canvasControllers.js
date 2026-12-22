@@ -22,13 +22,16 @@ export async function saveCanvas(req, res) {
         {
             $set: {
                 canvas: req.body
+            },
+            $inc: {
+                version: 1
             }
         },
         {
             returnDocument: "after",
             runValidators: true
         }
-    ).select("_id title canvas updatedAt");
+    ).select("_id title version canvas updatedAt");
 
     if (!document) {
         return res.status(404).json({
@@ -41,6 +44,7 @@ export async function saveCanvas(req, res) {
             source: "rest",
             userId: req.user.id,
             type: "canvas.saved",
+            version: document.version,
             payload: {
                 shapesCount: document.canvas?.shapes?.length ?? 0,
                 updatedAt: document.updatedAt
