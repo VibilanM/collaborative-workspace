@@ -36,6 +36,11 @@ const documentSchema = new mongoose.Schema(
             default: [],
             index: true
         },
+        version: {
+            type: Number,
+            default: 0,
+            min: 0
+        },
         canvas: {
             type: canvasSchema,
             default: () => ({})
