@@ -473,17 +473,68 @@ export function handleRemoteDocumentEvent(event) {
     ) {
         room.saveQueue = room.saveQueue
             .catch(() => { })
-            .then(() => {
-                if (room.processedOperations.has(event.operationId)) {
+            .then(async () => {
+                if (
+                    room.processedOperations.has(event.operationId) ||
+                    (typeof event.version === "number" && event.version <= room.version)
+                ) {
+                    logSyncEvent("duplicate", {
+                        documentId: room.documentId,
+                        operationId: event.operationId,
+                        version: event.version,
+                        source: "redis"
+                    });
+                    return;
+                }
+
+                if (
+                    typeof event.version === "number" &&
+                    event.version > room.version + 1
+                ) {
+                    logSyncEvent("gap_detected", {
+                        documentId: room.documentId,
+                        expectedVersion: room.version + 1,
+                        receivedVersion: event.version,
+                        serverInsanceId: SERVER_INSTANCE_ID
+                    });
+                    
+                    const latest = await Document.findById(room.documentId);
+                    if (!latest) return;
+
+                    room.version = latest.version ?? 0;
+                    room.shapes = new Map((latest.canvas?.shapes || []).map(shape => [shape.id, shape]));
+
+                    logSyncEvent("snapshot_recovered", {
+                        documentId: room.documentId,
+                        recoveredVersion: room.version,
+                        shapesCount: room.shapes.size,
+                        serverInstanceId: SERVER_INSTANCE_ID
+                    });
+
+                    broadcastToRoom(room, {
+                        type: "sync.snapshot",
+                        payload: {
+                            documentId: room.documentId,
+                            version: room.version,
+                            canvas: {
+                                version: 1,
+                                shapes: [...room.shapes.values()]
+                            }
+                        }
+                    });
                     return;
                 }
 
                 room.shapes = applyOperation(room.shapes, event);
-                room.processedOperations.add(event.operationId);
+                if (typeof event.version === "number") {
+                    room.version = event.version;
+                }
+                room.processedOperations.set(event.operationId, room.version);
 
                 broadcastToRoom(room, {
                     type: event.type,
                     operationId: event.operationId,
+                    version: room.version,
                     payload: event.payload
                 });
             })
