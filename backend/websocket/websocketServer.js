@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from "ws";
 import mongoose from "mongoose";
 import { SERVER_INSTANCE_ID, publishDocumentUpdate } from "../config/redis.js";
+import { logSyncEvent } from "../utils/syncLogger.js";
 
 import Document from "../models/document.model.js";
 
@@ -13,7 +14,7 @@ const MOCK_USERS = new Set([
 ]);
 
 function getOnlineUsers(room) {
-  return [...room.connectionsByUser.keys()];
+    return [...room.connectionsByUser.keys()];
 }
 
 function addConnectionToRoom(room, ws) {
@@ -96,6 +97,7 @@ async function getRoom(documentId, userId) {
         const room = {
             documentId,
             ownerId: document.ownerId,
+            version: document.version ?? 0,
             collaborators: new Set(document.collaborators || []),
             clients: new Set(),
             connectionsByUser: new Map(),
@@ -104,7 +106,7 @@ async function getRoom(documentId, userId) {
                     shape => [shape.id, shape]
                 )
             ),
-            processedOperations: new Set(),
+            processedOperations: new Map(),
             saveQueue: Promise.resolve()
         };
 
@@ -254,7 +256,7 @@ function validateOperation(message) {
     if (message.type === "element.deleted") {
         return (
             typeof message.payload.elementId === "string" &&
-            message.payload.elementId.length > 0 
+            message.payload.elementId.length > 0
         );
     }
 
@@ -302,7 +304,7 @@ function applyOperation(shapes, message) {
             nextShapes.set(element.id, element);
             break;
         }
-        
+
         case "element.deleted": {
             const elementId = message.payload.elementId;
 
@@ -321,46 +323,102 @@ function applyOperation(shapes, message) {
 async function processOperation(room, ws, message) {
     const task = room.saveQueue.then(async () => {
         if (room.processedOperations.has(message.operationId)) {
+            const recordedVersion = room.processedOperations.get(message.operationId);
+            logSyncEvent("duplicate", {
+                documentId: room.documentId,
+                operationId: message.operationId,
+                version: recordedVersion,
+                userId: ws.userId
+            });
             sendMessage(ws, {
                 type: "operation.ack",
                 payload: {
-                    operationId: message.operationId
+                    operationId: message.operationId,
+                    version: recordedVersion
                 }
             });
-
             return;
         }
 
-        const nextShapes = applyOperation(room.shapes, message);
+        let nextShapes;
+        try {
+            nextShapes = applyOperation(room.shapes, message);
+        }
+        catch(err) {
+            logSyncEvent("rejected", {
+                documentId: room.documentId,
+                operationId: message.operationId,
+                type: message.type,
+                userId: ws.userId,
+                reason: err.message
+            });
+            throw err;
+        }
+
+        const nextVersion = room.version + 1;
 
         const result = await Document.updateOne(
             {
                 _id: room.documentId,
-                ownerId: room.ownerId
+                ownerId: room.ownerId,
+                version: room.version
             },
             {
                 $set: {
                     "canvas.version": 1,
-                    "canvas.shapes": [...nextShapes.values()]
+                    "canvas.shapes": [...nextShapes.values()],
+                    version: nextVersion
                 }
             }
         );
 
         if (result.matchedCount !== 1) {
-            throw new Error("Document no longer exists");
+            logSyncEvent("rejected", {
+                documentId: room.documentId,
+                operationId: message.operationId,
+                userId: ws.userId,
+                reason: "version_conflict_or_missing_document",
+                expectedRoomVersion: room.version
+            });
+            throw new Error("Document version conflict; please resync");
         }
 
+        room.version = nextVersion;
         room.shapes = nextShapes;
 
-        room.processedOperations.add(message.operationId);
+        room.processedOperations.set(message.operationId, nextVersion);
+        
+        if (room.processedOperations.size > 5000) {
+            const oldestKey = room.processedOperations.keys().next().value;
+            room.processedOperations.delete(oldestKey);
+        }
+
+        logSyncEvent("accepted", {
+            documentId: room.documentId,
+            operationId: message.operationId,
+            version: nextVersion,
+            type: message.type,
+            userId: ws.userId
+        });
 
         const acceptedOperation = {
             type: message.type,
             operationId: message.operationId,
+            version: nextVersion,
             payload: message.payload
         };
 
-        broadcastToRoom(room, acceptedOperation, ws);
+        const dropVersion = Number(process.env.DROP_BROADCAST_VERSION);
+        if (!dropVersion || dropVersion !== nextVersion) {
+            broadcastToRoom(room, acceptedOperation, ws);
+        }
+        else {
+            logSyncEvent("simulated_drop", {
+                documentId: room.documentId,
+                version: nextVersion,
+                operationId: message.operationId
+            });
+        }
 
         try {
             await publishDocumentUpdate(room.documentId, {
@@ -368,6 +426,7 @@ async function processOperation(room, ws, message) {
                 userId: ws.userId,
                 type: message.type,
                 operationId: message.operationId,
+                version: nextVersion,
                 payload: message.payload
             });
         }
@@ -378,12 +437,13 @@ async function processOperation(room, ws, message) {
         sendMessage(ws, {
             type: "operation.ack",
             payload: {
-                operationId: message.operationId
+                operationId: message.operationId,
+                version: nextVersion
             }
         });
     });
 
-    room.saveQueue = task.catch(() => {});
+    room.saveQueue = task.catch(() => { });
 
     return task;
 }
@@ -412,7 +472,7 @@ export function handleRemoteDocumentEvent(event) {
         event.type === "element.deleted"
     ) {
         room.saveQueue = room.saveQueue
-            .catch(() => {})
+            .catch(() => { })
             .then(() => {
                 if (room.processedOperations.has(event.operationId)) {
                     return;
@@ -516,6 +576,7 @@ export function initializeWebSocket(server) {
                             type: "room.joined",
                             payload: {
                                 documentId: room.documentId,
+                                version: room.version,
                                 canvas: {
                                     version: 1,
                                     shapes: [...room.shapes.values()]
@@ -537,6 +598,7 @@ export function initializeWebSocket(server) {
                         type: "room.joined",
                         payload: {
                             documentId: room.documentId,
+                            version: room.version,
                             canvas: {
                                 version: 1,
                                 shapes: [...room.shapes.values()]

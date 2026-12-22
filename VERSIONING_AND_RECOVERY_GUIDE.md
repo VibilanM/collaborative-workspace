@@ -1,305 +1,837 @@
-# Operation Versioning, Gap Detection & Snapshot Recovery Guide
+# Operation Versioning, Gap Detection & Snapshot Recovery — Step-by-Step Guide
 
-This guide walks you through **learning and implementing** reliable synchronization on top of the exact stack you already have (MongoDB + Express + WebSockets + Redis Pub/Sub — **no Kafka needed**):
-
-1. Assign IDs and monotonic versions to document operations
-2. Reject or safely ignore duplicate operations
-3. Detect version gaps (both on remote servers and in browser clients)
-4. Recover automatically from a known-good persisted snapshot
-5. Emit structured logs for accepted, rejected, and missed operations
-6. Simulate dropped events and server restarts to prove recovery works
+This guide gives you **exact before/after code blocks** and **line numbers** matched to your current files so you can type/apply each change yourself and understand *why* it works — without introducing Kafka.
 
 ---
 
-## First: Understand the Delivery Problem with Your Current Stack
+## The Big Idea (Read This First!)
 
-Look at what your current architecture guarantees — and what it does **not**:
+1. **Redis Pub/Sub is fire-and-forget:** If a packet is dropped between servers or over WebSocket, Redis does not replay it.
+2. **MongoDB is the source of truth:** Every accepted operation increments a monotonic counter **`version` (`1, 2, 3, ...`)** on the document in MongoDB.
+3. **Receivers check the sequence:**
+   - `receivedVersion <= lastVersion` → **Duplicate or stale** → safely ignore (or re-ack).
+   - `receivedVersion === lastVersion + 1` → **In order!** → apply to canvas and update `lastVersion`.
+   - `receivedVersion > lastVersion + 1` → **Gap detected!** (You missed an edit!) → **Stop applying partial edits** and fetch the full snapshot from MongoDB.
 
-1. **MongoDB** is durable, ordered, and single-truth.
-2. **Redis Pub/Sub** is **fire-and-forget** (at-most-once): if Server B briefly drops Redis for 200 ms, or a WebSocket frame drops right before disconnect, an `element.updated` vanishes without replay.
-3. **Current `room.joined` + operations have no sequence number:**
-   Look at [`backend/websocket/websocketServer.js`](backend/websocket/websocketServer.js#L361-L365): `acceptedOperation` carries `{ type, operationId, payload }` — **no `version`**.
-   - If Alice's browser is at state `#3`, misses operation `#4`, and receives operation `#5`, Alice's browser blindly applies `#5` onto `#3`!
-   - If `#4` created `rect-A` and `#5` moved `rect-A`, `#5` silently fails or leaves Alice looking at a broken board — with **no signal** that she is out of sync.
-
-### The Core Solution: Monotonic Version + Snapshot Recovery
-Instead of introducing a heavy message log like Kafka, pair **two simple guarantees**:
-- **Every accepted state mutation increments the document's `version` (`1, 2, 3, ...`) atomically in MongoDB.**
-- **Every receiver tracks `lastAppliedVersion`:**
-  - `receivedVersion <= lastAppliedVersion` → **Duplicate / stale** → safely ignore (or `ack` if it's our own retry).
-  - `receivedVersion === lastAppliedVersion + 1` → **In order!** → apply and increment `lastAppliedVersion`.
-  - `receivedVersion > lastAppliedVersion + 1` → **Gap detected!** → **stop applying deltas** and fetch a fresh snapshot from MongoDB.
+*(Note: Keep `canvas.version` equal to `1` — that's the JSON format version. Our new mutation counter lives at the top level: `document.version`.)*
 
 ---
 
-## Important Schema Distinction Before You Code
+## Step 1 — Fix Small Typo in `backend/utils/syncLogger.js`
 
-Look at [`backend/models/document.model.js`](backend/models/document.model.js#L3-L17):
-```js
-const canvasSchema = new mongoose.Schema({
-    version: { type: Number, default: 1 }, // <-- Schema format version (always 1!)
-    shapes: { ... }
-});
-```
-Notice `canvas.version` is checked (`=== 1`) by `canvasValidation.middleware.js` and frontend `isValidDocument()`. **Do not repurpose `canvas.version`!**
+**File:** [`backend/utils/syncLogger.js`](backend/utils/syncLogger.js) (Lines 1–7)
 
-Instead, add a **top-level `version` field** on `documentSchema` (starting at `0` for new documents) to represent the document's **mutation revision counter**.
-
----
-
-## Part 1 — Structured Logger (`backend/utils/syncLogger.js`)
-
-Before editing handlers, create a small helper so every server and client decision is logged consistently as single-line JSON (easy to grep and inspect).
-
-Create `backend/utils/syncLogger.js`:
+### Current code
 ```js
 export function logSyncEvent(outcome, details = {}) {
-    console.log(
-        JSON.stringify({
-            timestamp: new Date().toISOString(),
-            outcome, // "accepted" | "rejected" | "duplicate" | "gap_detected" | "snapshot_recovered"
-            ...details
-        })
-    );
+    console.log(JSON.stringify({
+        timestampt: new Date().toISOString(),
+        outcome,
+        ...details
+    }));
 }
 ```
 
-Use it everywhere below:
-- `"accepted"` when an operation increments `version` and commits to MongoDB
-- `"rejected"` when validation, ownership, missing shape, or version conflict rejects an operation
-- `"duplicate"` when a repeated `operationId` or older `version` arrives
-- `"gap_detected"` when `receivedVersion > expectedVersion`
-- `"snapshot_recovered"` when a client or server reloads authoritative state from MongoDB
+### Replace with (`timestampt` → `timestamp`)
+```js
+export function logSyncEvent(outcome, details = {}) {
+    console.log(JSON.stringify({
+        timestamp: new Date().toISOString(),
+        outcome, // "accepted" | "rejected" | "duplicate" | "gap_detected" | "snapshot_recovered"
+        ...details
+    }));
+}
+```
+
+**Why:** Every sync event (`accepted`, `rejected`, `duplicate`, `gap_detected`, `snapshot_recovered`) prints one structured JSON line you can search easily in terminal logs.
 
 ---
 
-## Part 2 — Add Document Version to MongoDB & REST (`backend/`)
+## Step 2 — Schema & REST (`Already Done — Double-Check Only`)
 
-### 2.1 Update `documentSchema` ([`backend/models/document.model.js`](backend/models/document.model.js))
-Add `version` right after `collaborators` (**after line 38**):
+You already completed these two cleanly:
+- [`backend/models/document.model.js`](backend/models/document.model.js#L39-L42): `version: { type: Number, default: 0, min: 0 }` is present.
+- [`backend/controllers/canvasControllers.js`](backend/controllers/canvasControllers.js#L25-L45): `$inc: { version: 1 }` and `version: document.version` in `publishDocumentUpdate` are present.
+
+---
+
+## Step 3 — Update `backend/websocket/websocketServer.js`
+
+### 3.1 Import `logSyncEvent` (Lines 1–6)
+
+#### Current code (Lines 1–6)
 ```js
-        version: {
-            type: Number,
-            default: 0,
-            min: 0
-        },
+import { WebSocketServer, WebSocket } from "ws";
+import mongoose from "mongoose";
+import { SERVER_INSTANCE_ID, publishDocumentUpdate } from "../config/redis.js";
+
+import Document from "../models/document.model.js";
 ```
-*(Existing documents in MongoDB that predate this field will read as `undefined`, so always fallback with `document.version ?? 0`.)*
 
-### 2.2 Increment `version` in REST `saveCanvas` ([`backend/controllers/canvasControllers.js`](backend/controllers/canvasControllers.js))
-Inside `Document.findOneAndUpdate` (**lines 13–29**), add `$inc: { version: 1 }` alongside `$set`:
+#### Replace with
 ```js
-        {
-            $set: {
-                canvas: req.body
+import { WebSocketServer, WebSocket } from "ws";
+import mongoose from "mongoose";
+import { SERVER_INSTANCE_ID, publishDocumentUpdate } from "../config/redis.js";
+import { logSyncEvent } from "../utils/syncLogger.js";
+
+import Document from "../models/document.model.js";
+```
+
+---
+
+### 3.2 Change `processedOperations` from `Set` to `Map` in `getRoom()` (Lines 97–115)
+
+#### Current code (Lines 107–113)
+```js
+            shapes: new Map(
+                (document.canvas?.shapes || []).map(
+                    shape => [shape.id, shape]
+                )
+            ),
+            processedOperations: new Set(),
+            saveQueue: Promise.resolve()
+        };
+```
+
+#### Replace line 111 (`new Set()` → `new Map()`)
+```js
+            shapes: new Map(
+                (document.canvas?.shapes || []).map(
+                    shape => [shape.id, shape]
+                )
+            ),
+            processedOperations: new Map(), // Stores operationId -> accepted version number
+            saveQueue: Promise.resolve()
+        };
+```
+
+**Why:** If a client retries an `operationId`, storing `operationId -> version` in a `Map` lets the server return the exact `version` that accepted it.
+
+---
+
+### 3.3 Finish `processOperation()` (Lines 322–412)
+
+Right now in your `processOperation`:
+- Line 377 uses `.add(...)` instead of `.set(...)` (will throw `TypeError` on a `Map`!).
+- Line 341 (`applyOperation`) doesn't log `"rejected"` when a shape rule fails.
+- Line 389 (`publishDocumentUpdate`) is missing `version: nextVersion` and `"accepted"` log.
+
+#### Current code (Lines 340–406)
+```js
+        const nextShapes = applyOperation(room.shapes, message);
+
+        const nextVersion = room.version + 1;
+
+        const result = await Document.updateOne(
+            {
+                _id: room.documentId,
+                ownerId: room.ownerId,
+                version: room.version
             },
-            $inc: {
-                version: 1
+            {
+                $set: {
+                    "canvas.version": 1,
+                    "canvas.shapes": [...nextShapes.values()],
+                    version: nextVersion
+                }
             }
-        },
+        );
+
+        if (result.matchedCount !== 1) {
+            logSyncEvent("rejected", {
+                documentId: room.documentId,
+                operationId: message.operationId,
+                userId: ws.userId,
+                reason: "version_conflict_or_missing_document",
+                expectedRoomVersion: room.version
+            });
+            throw new Error("Document version conflict. please resync");
+        }
+
+        room.version = nextVersion;
+        room.shapes = nextShapes;
+
+        room.processedOperations.add(message.operationId, nextVersion);
+
+        const acceptedOperation = {
+            type: message.type,
+            operationId: message.operationId,
+            version: nextVersion,
+            payload: message.payload
+        };
+
+        broadcastToRoom(room, acceptedOperation, ws);
+
+        try {
+            await publishDocumentUpdate(room.documentId, {
+                source: "websocket",
+                userId: ws.userId,
+                type: message.type,
+                operationId: message.operationId,
+                payload: message.payload
+            });
+        }
+        catch (err) {
+            console.log("Failed to publish WebSocket event to Redis:", err.message);
+        }
+
+        sendMessage(ws, {
+            type: "operation.ack",
+            payload: {
+                operationId: message.operationId,
+                version: nextVersion
+            }
+        });
 ```
-And add `version` to `.select("_id title version canvas updatedAt")` (**line 31**), plus pass `version: document.version` in `publishDocumentUpdate(...)` (**line 39**).
 
-> **Check your understanding:** Why `$inc: { version: 1 }` instead of reading `doc.version` in JS and writing `doc.version + 1`? Because `$inc` is atomic inside MongoDB — two concurrent REST saves can never accidentally assign the same version number.
+#### Replace lines 340–406 with
+```js
+        let nextShapes;
+        try {
+            nextShapes = applyOperation(room.shapes, message);
+        } catch (err) {
+            logSyncEvent("rejected", {
+                documentId: room.documentId,
+                operationId: message.operationId,
+                type: message.type,
+                userId: ws.userId,
+                reason: err.message
+            });
+            throw err;
+        }
 
----
+        const nextVersion = room.version + 1;
 
-## Part 3 — Versioned Operations, Optimistic Concurrency & Gap Recovery (`websocketServer.js`)
+        const result = await Document.updateOne(
+            {
+                _id: room.documentId,
+                ownerId: room.ownerId,
+                version: room.version // Guard: fail if MongoDB was modified by another server
+            },
+            {
+                $set: {
+                    "canvas.version": 1,
+                    "canvas.shapes": [...nextShapes.values()],
+                    version: nextVersion
+                }
+            }
+        );
 
-Open [`backend/websocket/websocketServer.js`](backend/websocket/websocketServer.js).
+        if (result.matchedCount !== 1) {
+            logSyncEvent("rejected", {
+                documentId: room.documentId,
+                operationId: message.operationId,
+                userId: ws.userId,
+                reason: "version_conflict_or_missing_document",
+                expectedRoomVersion: room.version
+            });
+            throw new Error("Document version conflict; please resync");
+        }
 
-### 3.1 Load & send `version` in `getRoom()` and `room.joined`
-1. Inside `getRoom()` (**lines 95–108**), store `version: document.version ?? 0` on `room`.
-2. In **both** `room.joined` responses (**lines 456–485**), include `version: room.version` inside `payload`:
-   ```js
-   payload: {
-       documentId: room.documentId,
-       version: room.version,
-       canvas: {
-           version: 1,
-           shapes: [...room.shapes.values()]
-       },
-       onlineUsers: getOnlineUsers(room)
-   }
-   ```
+        room.version = nextVersion;
+        room.shapes = nextShapes;
+        room.processedOperations.set(message.operationId, nextVersion);
 
-### 3.2 Upgrade `processOperation()` (**lines 319–391**)
-Let's enforce three things inside `room.saveQueue`:
+        // Keep processedOperations bounded so RAM doesn't grow forever
+        if (room.processedOperations.size > 5000) {
+            const oldestKey = room.processedOperations.keys().next().value;
+            room.processedOperations.delete(oldestKey);
+        }
 
-1. **Duplicate `operationId`:**
-   Look up `const existingVersion = room.processedOperations.get(message.operationId)` (change `processedOperations` from a `Set` to a `Map<operationId, version>` so retries return the **exact** version that originally accepted it!):
-   ```js
-   if (room.processedOperations.has(message.operationId)) {
-       const recordedVersion = room.processedOperations.get(message.operationId);
-       logSyncEvent("duplicate", {
-           documentId: room.documentId,
-           operationId: message.operationId,
-           version: recordedVersion,
-           userId: ws.userId
-       });
-       sendMessage(ws, {
-           type: "operation.ack",
-           payload: {
-               operationId: message.operationId,
-               version: recordedVersion
-           }
-       });
-       return;
-   }
-   ```
-   *(Tip: To prevent `processedOperations` from growing infinitely on long-lived boards, you can cap it at e.g. 5,000 entries by deleting the oldest key when `size > 5000`!)*
+        logSyncEvent("accepted", {
+            documentId: room.documentId,
+            operationId: message.operationId,
+            version: nextVersion,
+            type: message.type,
+            userId: ws.userId
+        });
 
-2. **Optional client `baseVersion` conflict check (if client sends `baseVersion`):**
-   If `typeof message.baseVersion === "number"` and `message.baseVersion !== room.version`:
-   Wait — think carefully! Should *every* concurrent edit by Bob while Alice moved a different shape be rejected?
-   - For **strict linearizability**, rejecting when `message.baseVersion !== room.version` forces the client to resync.
-   - For **better UX** (our app), `applyOperation` already checks shape existence (`already exists` / `does not exist`), AND MongoDB optimistic locking (`version: room.version` in the `updateOne` filter below) guards against multi-server split-brain! Pick one policy and document it — using the MongoDB `version: room.version` CAS guard is essential in both cases.
+        const acceptedOperation = {
+            type: message.type,
+            operationId: message.operationId,
+            version: nextVersion,
+            payload: message.payload
+        };
 
-3. **Atomic MongoDB Compare-And-Swap (`version: room.version`):**
-   ```js
-   const nextVersion = room.version + 1;
+        // Optional fault-injection hook for Experiment B (testing dropped broadcasts)
+        const dropVersion = Number(process.env.DROP_BROADCAST_VERSION);
+        if (!dropVersion || dropVersion !== nextVersion) {
+            broadcastToRoom(room, acceptedOperation, ws);
+        } else {
+            logSyncEvent("simulated_drop", {
+                documentId: room.documentId,
+                version: nextVersion,
+                operationId: message.operationId
+            });
+        }
 
-   const result = await Document.updateOne(
-       {
-           _id: room.documentId,
-           ownerId: room.ownerId,
-           version: room.version
-       },
-       {
-           $set: {
-               "canvas.version": 1,
-               "canvas.shapes": [...nextShapes.values()],
-               version: nextVersion
-           }
-       }
-   );
+        try {
+            await publishDocumentUpdate(room.documentId, {
+                source: "websocket",
+                userId: ws.userId,
+                type: message.type,
+                operationId: message.operationId,
+                version: nextVersion,
+                payload: message.payload
+            });
+        }
+        catch (err) {
+            console.log("Failed to publish WebSocket event to Redis:", err.message);
+        }
 
-   if (result.matchedCount !== 1) {
-       logSyncEvent("rejected", {
-           documentId: room.documentId,
-           operationId: message.operationId,
-           userId: ws.userId,
-           reason: "version_conflict_or_missing_document",
-           expectedRoomVersion: room.version
-       });
-       throw new Error("Document version conflict; please resync");
-   }
-
-   room.version = nextVersion;
-   room.shapes = nextShapes;
-   room.processedOperations.set(message.operationId, nextVersion);
-   ```
-
-4. **Attach `version: nextVersion` everywhere it goes:**
-   - `acceptedOperation`: `{ type: message.type, operationId: message.operationId, version: nextVersion, payload: message.payload }`
-   - `publishDocumentUpdate`: include `version: nextVersion`
-   - `operation.ack`: `{ type: "operation.ack", payload: { operationId: message.operationId, version: nextVersion } }`
-   - Log `logSyncEvent("accepted", { documentId: room.documentId, operationId: message.operationId, version: nextVersion, type: message.type, userId: ws.userId })`.
-   - Also wrap `applyOperation` rejections in `try/catch` (or log inside `ws.on("message")` `catch`) with `logSyncEvent("rejected", ...)`.
-
-### 3.3 Detect Server-to-Server Gaps in `handleRemoteDocumentEvent()` (**lines 393–432**)
-When `Server B` receives a Redis event for an open `room`:
-1. If `room.processedOperations.has(event.operationId)` or `event.version <= room.version`:
-   Log `"duplicate"` and return without applying!
-2. If `event.version > room.version + 1` (a Redis message was missed between servers!):
-   - Log `logSyncEvent("gap_detected", { documentId: room.documentId, expectedVersion: room.version + 1, receivedVersion: event.version, serverInstanceId: SERVER_INSTANCE_ID })`.
-   - Fetch the fresh document from MongoDB (`const latest = await Document.findById(room.documentId)`), rebuild `room.shapes` and `room.version = latest.version ?? 0`, log `"snapshot_recovered"`, and broadcast `{ type: "sync.snapshot", payload: { documentId: room.documentId, version: room.version, canvas: { version: 1, shapes: [...room.shapes.values()] } } }` to all clients connected to `Server B`!
-3. If `event.version === room.version + 1`:
-   Apply `applyOperation`, set `room.version = event.version`, record `room.processedOperations.set(event.operationId, event.version)`, and `broadcastToRoom(...)`.
+        sendMessage(ws, {
+            type: "operation.ack",
+            payload: {
+                operationId: message.operationId,
+                version: nextVersion
+            }
+        });
+```
 
 ---
 
-## Part 4 — Client Gap Detection & Snapshot Recovery (`frontend/`)
+### 3.4 Update `handleRemoteDocumentEvent()` for Cross-Server Gap Detection (Lines 414–457)
 
-### 4.1 Update [`frontend/src/types.ts`](frontend/src/types.ts)
-1. Add optional `version?: number;` to `ElementOperation` (**line 122**).
-2. Add `version?: number;` to `room.joined` payload (**line 147**) and `operation.ack` payload (**line 161**).
-3. Add a `"sync.snapshot"` message type to `ServerMessage`:
-   ```ts
-   | {
-       type: "sync.snapshot";
-       payload: {
-         documentId: string;
-         version: number;
-         canvas: CanvasDocument;
-       };
-     }
+#### Current code (Lines 432–455)
+```js
+    if (
+        event.type === "element.created" ||
+        event.type === "element.updated" ||
+        event.type === "element.deleted"
+    ) {
+        room.saveQueue = room.saveQueue
+            .catch(() => { })
+            .then(() => {
+                if (room.processedOperations.has(event.operationId)) {
+                    return;
+                }
+
+                room.shapes = applyOperation(room.shapes, event);
+                room.processedOperations.add(event.operationId);
+
+                broadcastToRoom(room, {
+                    type: event.type,
+                    operationId: event.operationId,
+                    payload: event.payload
+                });
+            })
+            .catch((err) => {
+                console.error("Failed to apply remote operation:", err.message);
+            });
+    }
+```
+
+#### Replace lines 432–455 with
+```js
+    if (
+        event.type === "element.created" ||
+        event.type === "element.updated" ||
+        event.type === "element.deleted"
+    ) {
+        room.saveQueue = room.saveQueue
+            .catch(() => { })
+            .then(async () => {
+                // 1. Ignore duplicate or already-applied versions
+                if (
+                    room.processedOperations.has(event.operationId) ||
+                    (typeof event.version === "number" && event.version <= room.version)
+                ) {
+                    logSyncEvent("duplicate", {
+                        documentId: room.documentId,
+                        operationId: event.operationId,
+                        version: event.version,
+                        source: "redis"
+                    });
+                    return;
+                }
+
+                // 2. Detect version gap between Server A and Server B
+                if (
+                    typeof event.version === "number" &&
+                    event.version > room.version + 1
+                ) {
+                    logSyncEvent("gap_detected", {
+                        documentId: room.documentId,
+                        expectedVersion: room.version + 1,
+                        receivedVersion: event.version,
+                        serverInstanceId: SERVER_INSTANCE_ID
+                    });
+
+                    const latest = await Document.findById(room.documentId);
+                    if (!latest) return;
+
+                    room.version = latest.version ?? 0;
+                    room.shapes = new Map(
+                        (latest.canvas?.shapes || []).map(shape => [shape.id, shape])
+                    );
+
+                    logSyncEvent("snapshot_recovered", {
+                        documentId: room.documentId,
+                        recoveredVersion: room.version,
+                        shapesCount: room.shapes.size,
+                        serverInstanceId: SERVER_INSTANCE_ID
+                    });
+
+                    broadcastToRoom(room, {
+                        type: "sync.snapshot",
+                        payload: {
+                            documentId: room.documentId,
+                            version: room.version,
+                            canvas: {
+                                version: 1,
+                                shapes: [...room.shapes.values()]
+                            }
+                        }
+                    });
+                    return;
+                }
+
+                // 3. Version matches room.version + 1: apply cleanly in memory
+                room.shapes = applyOperation(room.shapes, event);
+                if (typeof event.version === "number") {
+                    room.version = event.version;
+                }
+                room.processedOperations.set(event.operationId, room.version);
+
+                broadcastToRoom(room, {
+                    type: event.type,
+                    operationId: event.operationId,
+                    version: room.version,
+                    payload: event.payload
+                });
+            })
+            .catch((err) => {
+                console.error("Failed to apply remote operation:", err.message);
+            });
+    }
+```
+
+**Why:** If Server B missed a Redis message during a momentary drop, Server B detects `event.version > room.version + 1`, reloads from MongoDB, and pushes a clean `sync.snapshot` to its connected browsers.
+
+---
+
+### 3.5 Log Validation & Format Rejections in `ws.on("message")` (Lines 655–675)
+
+#### Current code (Lines 655–670)
+```js
+                throw new Error("Unknown message type");
+
+            } catch (error) {
+                console.error("WebSocket message error:", error.message);
+
+                sendMessage(ws, {
+                    type: "error",
+                    payload: {
+                        message: error.message
+                    }
+                });
+            }
+```
+
+#### Replace with
+```js
+                throw new Error("Unknown message type");
+
+            } catch (error) {
+                logSyncEvent("rejected", {
+                    documentId: ws.room?.documentId ?? null,
+                    userId: ws.userId,
+                    reason: error.message
+                });
+
+                sendMessage(ws, {
+                    type: "error",
+                    payload: {
+                        message: error.message
+                    }
+                });
+            }
+```
+*(Wait: remember `processOperation` already logs `"rejected"` before throwing on L361 and L341. That's fine for visibility, or you can skip logging twice if you prefer.)*
+
+---
+
+## Step 4 — Update Frontend Protocol Types (`frontend/src/types.ts`)
+
+**File:** [`frontend/src/types.ts`](frontend/src/types.ts) (Lines 122–191)
+
+### Current code (Lines 122–191)
+```ts
+export type ElementOperation = {
+  type: OperationType;
+  operationId: string;
+  payload:
+    | { element: Shape }
+    | { elementId: string };
+};
+...
+export type ServerMessage =
+  | {
+      type: "room.joined";
+      payload: {
+        documentId: string;
+        canvas: CanvasDocument;
+        onlineUsers: string[];
+      };
+    }
+  | CursorMessage
+  | PresenceMessage
+  | ElementOperation
+  | {
+      type: "operation.ack";
+      payload: {
+        operationId: string;
+      };
+    }
+  | {
+      type: "error";
+      payload: {
+        message: string;
+      };
+    };
+```
+
+### Replace `ElementOperation` and `ServerMessage` with
+```ts
+export type ElementOperation = {
+  type: OperationType;
+  operationId: string;
+  version?: number;
+  payload:
+    | { element: Shape }
+    | { elementId: string };
+};
+```
+And in `ServerMessage`:
+```ts
+export type ServerMessage =
+  | {
+      type: "room.joined";
+      payload: {
+        documentId: string;
+        version?: number;
+        canvas: CanvasDocument;
+        onlineUsers: string[];
+      };
+    }
+  | {
+      type: "sync.snapshot";
+      payload: {
+        documentId: string;
+        version: number;
+        canvas: CanvasDocument;
+      };
+    }
+  | CursorMessage
+  | PresenceMessage
+  | ElementOperation
+  | {
+      type: "operation.ack";
+      payload: {
+        operationId: string;
+        version?: number;
+      };
+    }
+  | {
+      type: "error";
+      payload: {
+        message: string;
+      };
+    };
+```
+
+---
+
+## Step 5 — Client Version Tracking, Gap Detection & Snapshot Recovery (`frontend/src/App.tsx`)
+
+### 5.1 Add Refs (`docVersionRef`, `documentIdRef`, `isRecoveringRef`) (Lines 63–72)
+
+#### Current code (Lines 62–72)
+```tsx
+  const socketRef = useRef<WebSocket | null>(null);
+  const seenOperations = useRef(new Set<string>());
+  const reconnectTimerRef = useRef<number | null>(null);
+```
+
+#### Add right below `seenOperations`:
+```tsx
+  const socketRef = useRef<WebSocket | null>(null);
+  const seenOperations = useRef(new Set<string>());
+  const docVersionRef = useRef<number>(0);
+  const isRecoveringRef = useRef(false);
+  const documentIdRef = useRef<string | null>(documentId);
+  useEffect(() => {
+    documentIdRef.current = documentId;
+  }, [documentId]);
+  const reconnectTimerRef = useRef<number | null>(null);
+```
+
+**Why `documentIdRef`?** So `recoverFromSnapshot()` can read the latest `documentId` without making `handleServerMessage` recreate on every render (which would needlessly restart the WebSocket!).
+
+---
+
+### 5.2 Add `recoverFromSnapshot()` Helper (Right before `handleServerMessage`, around Line 320)
+
+#### Add right above `// 5. Handle incoming WebSocket messages`:
+```tsx
+  const recoverFromSnapshot = useCallback(async () => {
+    const activeDocId = documentIdRef.current;
+    if (!activeDocId || isRecoveringRef.current) return;
+
+    isRecoveringRef.current = true;
+    setConnectionStatus("syncing");
+    setWsMessage("Version gap detected. Recovering latest snapshot...");
+
+    try {
+      const latestDoc = await fetchDocument(activeDocId);
+      if (documentIdRef.current !== activeDocId) return;
+
+      const recoveredShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
+      const recoveredVersion = latestDoc.version ?? 0;
+
+      docVersionRef.current = recoveredVersion;
+      seenOperations.current.clear();
+      setShapes(recoveredShapes);
+      setHistory([recoveredShapes]);
+      setHistoryIndex(0);
+      setSelectedId(null);
+      setConnectionStatus("connected");
+      setWsMessage("");
+
+      console.info(
+        JSON.stringify({
+          outcome: "snapshot_recovered",
+          documentId: activeDocId,
+          recoveredVersion,
+          shapesCount: recoveredShapes.length,
+        })
+      );
+    } catch (error) {
+      console.error("Snapshot recovery failed:", error);
+      setWsMessage("Failed to recover snapshot. Retrying...");
+    } finally {
+      isRecoveringRef.current = false;
+    }
+  }, []);
+```
+
+---
+
+### 5.3 Update `handleServerMessage()` in `frontend/src/App.tsx` (Lines 325–437)
+
+Update the `room.joined`, `operation.ack`, `element.*`, and `error` cases inside `handleServerMessage`:
+
+#### Current `room.joined` (Lines 327–338)
+```tsx
+      case "room.joined": {
+        const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
+        setShapes(loadedShapes);
+        setOnlineUsers(message.payload.onlineUsers ?? []);
+        setRemoteCursors({});
+        setRoomJoined(true);
+        setHistory([loadedShapes]);
+        setHistoryIndex(0);
+        setSelectedId(null);
+        seenOperations.current.clear();
+        setWsMessage("");
+        return;
+      }
+```
+
+#### Replace `room.joined` + add `sync.snapshot`:
+```tsx
+      case "room.joined": {
+        const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
+        docVersionRef.current = message.payload.version ?? 0;
+        setShapes(loadedShapes);
+        setOnlineUsers(message.payload.onlineUsers ?? []);
+        setRemoteCursors({});
+        setRoomJoined(true);
+        setHistory([loadedShapes]);
+        setHistoryIndex(0);
+        setSelectedId(null);
+        seenOperations.current.clear();
+        setWsMessage("");
+        return;
+      }
+
+      case "sync.snapshot": {
+        const recoveredShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
+        docVersionRef.current = message.payload.version ?? 0;
+        setShapes(recoveredShapes);
+        setHistory([recoveredShapes]);
+        setHistoryIndex(0);
+        setSelectedId(null);
+        seenOperations.current.clear();
+        setConnectionStatus("connected");
+        setWsMessage("");
+        return;
+      }
+```
+
+#### Current `operation.ack` through `error` (Lines 374–436)
+```tsx
+      case "operation.ack": {
+        return;
+      }
+
+      case "element.created":
+      case "element.updated":
+      case "element.deleted": {
+        if (seenOperations.current.has(message.operationId)) {
+          return;
+        }
+
+        seenOperations.current.add(message.operationId);
+...
+      case "error": {
+        console.error("Server rejected operation:", message.payload.message);
+        setWsMessage(message.payload.message);
+        return;
+      }
+```
+
+#### Replace `operation.ack` and the top of `element.*` + `error`:
+```tsx
+      case "operation.ack": {
+        const ackVersion = message.payload.version;
+        if (typeof ackVersion === "number") {
+          if (ackVersion > docVersionRef.current + 1) {
+            console.warn(
+              JSON.stringify({
+                outcome: "gap_detected",
+                source: "operation.ack",
+                expectedVersion: docVersionRef.current + 1,
+                receivedVersion: ackVersion,
+                operationId: message.payload.operationId,
+              })
+            );
+            void recoverFromSnapshot();
+            return;
+          }
+          if (ackVersion > docVersionRef.current) {
+            docVersionRef.current = ackVersion;
+          }
+        }
+        return;
+      }
+
+      case "element.created":
+      case "element.updated":
+      case "element.deleted": {
+        const opVersion = message.version;
+
+        // 1. Duplicate / already-applied check
+        if (
+          seenOperations.current.has(message.operationId) ||
+          (typeof opVersion === "number" && opVersion <= docVersionRef.current)
+        ) {
+          console.info(
+            JSON.stringify({
+              outcome: "duplicate",
+              operationId: message.operationId,
+              version: opVersion,
+              currentVersion: docVersionRef.current,
+            })
+          );
+          return;
+        }
+
+        // 2. Version gap check — DO NOT apply out-of-order updates!
+        if (typeof opVersion === "number" && opVersion > docVersionRef.current + 1) {
+          console.warn(
+            JSON.stringify({
+              outcome: "gap_detected",
+              expectedVersion: docVersionRef.current + 1,
+              receivedVersion: opVersion,
+              operationId: message.operationId,
+            })
+          );
+          void recoverFromSnapshot();
+          return;
+        }
+
+        seenOperations.current.add(message.operationId);
+        if (typeof opVersion === "number") {
+          docVersionRef.current = opVersion;
+        }
+        // ...keep your existing element.created / element.updated / element.deleted state updates here!
+```
+And update `case "error":` right below it:
+```tsx
+      case "error": {
+        console.error("Server rejected operation:", message.payload.message);
+        setWsMessage(message.payload.message);
+        if (message.payload.message.toLowerCase().includes("conflict")) {
+          void recoverFromSnapshot();
+        }
+        return;
+      }
+```
+And update `handleServerMessage`'s dependency array at the bottom of `handleServerMessage` (**line 437**):
+```tsx
+  }, [recoverFromSnapshot]);
+```
+
+---
+
+### 5.4 Keep `docVersionRef` Synced on Initial HTTP Fetch (Lines 510–517)
+
+#### Current code (Lines 510–517 in `syncAndConnect`)
+```tsx
+        setDocumentTitle(latestDoc.title || "Untitled Whiteboard");
+        const persistedShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
+        setShapes(persistedShapes);
+        setHistory([persistedShapes]);
+        setHistoryIndex(0);
+```
+
+#### Add `docVersionRef.current = latestDoc.version ?? 0;`
+```tsx
+        setDocumentTitle(latestDoc.title || "Untitled Whiteboard");
+        docVersionRef.current = latestDoc.version ?? 0;
+        const persistedShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
+        setShapes(persistedShapes);
+        setHistory([persistedShapes]);
+        setHistoryIndex(0);
+```
+
+---
+
+## Step 6 — How to Test & Prove Everything Works
+
+### Test 1 — Verify No Syntax/Build Errors
+```bash
+node --check backend/websocket/websocketServer.js
+cd frontend && npm run lint && npm run build
+```
+
+### Test 2 — Simulate a Dropped Event (`DROP_BROADCAST_VERSION`)
+1. Start the backend with the fault-injection env var set to drop broadcast version `2`:
+   ```bash
+   cd backend
+   DROP_BROADCAST_VERSION=2 PORT=8001 npm start
+   ```
+2. Open **Tab 1 (`user-123`)** and **Tab 2 (`user-456`)** on the same shared document (check `version` starts at `0`, or set `DROP_BROADCAST_VERSION` to `currentVersion + 2`).
+3. In Tab 1, draw **Shape 1** → Tab 2 receives `version = current + 1` and renders Shape 1.
+4. In Tab 1, draw **Shape 2** → Server logs `outcome: "simulated_drop"`; Tab 2 does **not** see Shape 2!
+5. In Tab 1, draw **Shape 3** → Server sends `version = current + 3` to Tab 2.
+6. **Watch Tab 2's DevTools Console + Canvas:**
+   - Console logs `outcome: "gap_detected"` (`expectedVersion` vs `receivedVersion`).
+   - Tab 2 calls `recoverFromSnapshot()`, logs `outcome: "snapshot_recovered"`, and suddenly **all 3 shapes** (including the dropped Shape 2!) appear cleanly on Tab 2!
+7. Restart backend normally without `DROP_BROADCAST_VERSION`:
+   ```bash
+   PORT=8001 npm start
    ```
 
-### 4.2 Track `docVersionRef` & Recover on Gaps in [`frontend/src/App.tsx`](frontend/src/App.tsx)
-1. Add `const docVersionRef = useRef(0);` near `seenOperations` (**around line 66**).
-2. Create a `recoverFromSnapshot()` helper (wrapped in `useCallback`) that:
-   - Prevents overlapping recovery fetches via a `isRecoveringRef` flag
-   - Sets `setConnectionStatus("syncing")` and `setWsMessage("Version gap detected. Recovering snapshot...")`
-   - Calls `await fetchDocument(activeDocId)`
-   - Hydrates `setShapes(normalizeShapes(doc.canvas?.shapes ?? []))`
-   - Sets `docVersionRef.current = doc.version ?? 0`
-   - Clears `seenOperations.current.clear()`
-   - Logs structured JSON to `console.info` (`outcome: "snapshot_recovered"`)
-   - Sets `setConnectionStatus("connected")` and clears `wsMessage`
-3. Update `handleServerMessage` (**lines 370–462**):
-   - **`room.joined` & `sync.snapshot`:**
-     Set `docVersionRef.current = message.payload.version ?? 0;` and hydrate `shapes`.
-   - **`operation.ack`:**
-     Check `const ackVersion = message.payload.version;`:
-     - If `ackVersion === docVersionRef.current + 1` → `docVersionRef.current = ackVersion;`
-     - If `ackVersion > docVersionRef.current + 1` → log `"gap_detected"` (missed an earlier collaborator operation before our ack!) and call `void recoverFromSnapshot()`!
-   - **`element.created` / `element.updated` / `element.deleted`:**
-     Check `const opVersion = message.version;`:
-     - Duplicate check: `if (seenOperations.current.has(message.operationId) || (typeof opVersion === "number" && opVersion <= docVersionRef.current))` → log `"duplicate"` and `return`!
-     - Gap check:
-       ```ts
-       if (typeof opVersion === "number" && opVersion > docVersionRef.current + 1) {
-           console.warn(JSON.stringify({
-               outcome: "gap_detected",
-               expectedVersion: docVersionRef.current + 1,
-               receivedVersion: opVersion,
-               operationId: message.operationId
-           }));
-           void recoverFromSnapshot();
-           return;
-       }
-       ```
-     - In-order apply: update `shapes`, and if `typeof opVersion === "number"`, advance `docVersionRef.current = opVersion`.
-   - **`error`:**
-     If the server rejected with a version conflict (`message.payload.message.includes("version conflict")`), trigger `void recoverFromSnapshot()` so your local board resets to the authoritative MongoDB state instead of keeping an unpersisted ghost shape!
+### Test 3 — Simulate Duplicate Operations
+Run a quick one-liner in `backend/` with `node -e` (replace `<DOC_ID>` with your document ID) to send the same `operationId` twice:
+- First message logs `outcome: "accepted"`, returns `operation.ack` with `version: N`.
+- Second message (same `operationId`) logs `outcome: "duplicate"`, returns `operation.ack` with `version: N` (and does **not** increment `version` to `N + 1`).
 
-> **Subtle bug to watch out for:** Suppose you drew a shape locally on `handlePointerUp`, sent `element.created`, and *before* `operation.ack` came back, `handleServerMessage` triggered `recoverFromSnapshot()`. Because `recoverFromSnapshot()` fetches the authoritative MongoDB state, any unaccepted/conflicting local draft gets cleanly replaced by the truth!
-
----
-
-## Part 5 — Experiments: Simulate Failures & Verify Recovery
-
-Once implemented, prove every requirement works with these 3 experiments:
-
-### Experiment A — Duplicate Operation
-Send the same `operationId` twice over WebSocket (using a short Node `ws` script):
-1. First send: server logs `outcome: "accepted"`, `version: 1`, returns `operation.ack` (`version: 1`).
-2. Second send (identical `operationId`): server logs `outcome: "duplicate"`, MongoDB `version` stays `1` (NOT `2`!), returns `operation.ack` (`version: 1`).
-
-### Experiment B — Simulate a Dropped Event (Version Gap)
-Temporarily add a dev fault flag in `websocketServer.js` (e.g. `if (process.env.DROP_BROADCAST_VERSION && Number(process.env.DROP_BROADCAST_VERSION) === nextVersion) { ... skip broadcastToRoom ... }`):
-1. Start the backend with `DROP_BROADCAST_VERSION=2 PORT=8001 npm start`.
-2. Open **Tab 1 (`user-123`)** and **Tab 2 (`user-456`)** on the same shared document (`version: 0`).
-3. In Tab 1, draw **Shape #1** (`version: 1`) → Tab 2 receives `version: 1` (`docVersionRef = 1`).
-4. In Tab 1, draw **Shape #2** (`version: 2`) → Server drops broadcast to Tab 2! Tab 2 is still at `version: 1`.
-5. In Tab 1, draw **Shape #3** (`version: 3`) → Tab 2 receives `version: 3` while expecting `2`!
-6. **Observe:**
-   - Tab 2 logs `outcome: "gap_detected"` (`expectedVersion: 2, receivedVersion: 3`).
-   - Tab 2 refuses to apply `#3` onto stale `#1`, displays `"Syncing document..."`, fetches `GET /documents/:id` (`version: 3`, containing `#1`, `#2`, and `#3`), logs `outcome: "snapshot_recovered"`, and renders all 3 shapes identically to Tab 1!
-   *(Remove or unset `DROP_BROADCAST_VERSION` once verified.)*
-
-### Experiment C — Server Restart During Active Editing
-1. Start Server A (`8001`) and Server B (`8002`) with Redis running.
-2. Open Alice on `8001` and Bob on `8002`.
-3. Stop Server A (`Ctrl+C`), have Bob draw 3 shapes on Server B (`version` advances in MongoDB), then restart Server A (`PORT=8001 npm start`).
-4. **Observe:** Alice automatically reconnects with backoff, hits `room.joined` + `fetchDocument`, advances `docVersionRef` to Bob's latest `version`, and renders all 3 shapes without stale state!
-
----
-
-## Completion Checklist ("Done When")
-- [ ] Every persisted operation increments `document.version` atomically in MongoDB
-- [ ] Repeated `operationId`s or stale versions are logged (`"duplicate"`) and safely ignored/acked
-- [ ] Missing a version (gap) triggers `"gap_detected"` + snapshot fetch (`"snapshot_recovered"`) instead of applying out-of-order state
-- [ ] Server logs structured JSON for `"accepted"`, `"rejected"`, `"duplicate"`, `"gap_detected"`, and `"snapshot_recovered"`
-- [ ] Simulated dropped broadcast and server restart both recover cleanly to the exact MongoDB state
+### Test 4 — Simulate Server Restart
+1. Start Server A (`PORT=8001 npm start`) and Server B (`PORT=8002 npm start`).
+2. Open Alice on `:8001` and Bob on `:8002`.
+3. Stop Server A (`Ctrl+C`), draw 2 shapes as Bob on Server B, then restart Server A (`PORT=8001 npm start`).
+4. Watch Alice automatically reconnect, recover the latest snapshot (`version` matches MongoDB), and display Bob's 2 shapes.
