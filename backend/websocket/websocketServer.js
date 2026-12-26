@@ -2,6 +2,8 @@ import { WebSocketServer, WebSocket } from "ws";
 import mongoose from "mongoose";
 import { SERVER_INSTANCE_ID, publishDocumentUpdate } from "../config/redis.js";
 import { logSyncEvent } from "../utils/syncLogger.js";
+import { verifyAuthToken } from "../utils/authToken.js";
+import { metrics } from "../utils/metrics.js";
 
 import Document from "../models/document.model.js";
 
@@ -183,8 +185,10 @@ function isNumber(value) {
 function isValidShape(shape) {
     if (!shape ||
         typeof shape !== "object" ||
+        Array.isArray(shape) ||
         typeof shape.id !== "string" ||
-        shape.id.length === 0
+        shape.id.length === 0 || 
+        shape.id.length > 128
     ) {
         return false;
     }
@@ -221,6 +225,7 @@ function isValidShape(shape) {
     if (shape.type === "freedraw") {
         return (
             Array.isArray(shape.points) &&
+            shape.points.length <= 5000 &&
             shape.points.every(
                 pt => Array.isArray(pt) && pt.length >= 2 && isNumber(pt[0]) && isNumber(pt[1])
             )
@@ -231,7 +236,8 @@ function isValidShape(shape) {
         return (
             isNumber(shape.x) &&
             isNumber(shape.y) &&
-            typeof shape.text === "string"
+            typeof shape.text === "string" &&
+            shape.text.length <= 5000
         );
     }
 
@@ -242,11 +248,13 @@ function validateOperation(message) {
     if (
         !message ||
         typeof message !== "object" ||
+        Array.isArray(message) ||
         typeof message.operationId !== "string" ||
         message.operationId.length < 1 ||
         message.operationId.length > 128 ||
         !message.payload ||
-        typeof message.payload !== "object"
+        typeof message.payload !== "object" ||
+        Array.isArray(message.payload)
     ) {
         return false;
     }
@@ -269,7 +277,8 @@ function validateOperation(message) {
     if (message.type === "element.deleted") {
         return (
             typeof message.payload.elementId === "string" &&
-            message.payload.elementId.length > 0
+            message.payload.elementId.length > 0 &&
+            message.payload.elementId.length <= 128
         );
     }
 
@@ -341,6 +350,7 @@ async function processOperation(room, ws, message) {
     const task = room.saveQueue.then(async () => {
         if (room.processedOperations.has(message.operationId)) {
             const recordedVersion = room.processedOperations.get(message.operationId);
+            metrics.recordEvent("duplicate");
             logSyncEvent("duplicate", {
                 documentId: room.documentId,
                 operationId: message.operationId,
@@ -451,6 +461,7 @@ async function processOperation(room, ws, message) {
             room.processedOperations.delete(oldestKey);
         }
 
+        metrics.recordEvent("accepted");
         logSyncEvent("accepted", {
             documentId: room.documentId,
             operationId: message.operationId,
@@ -619,7 +630,7 @@ export function initializeWebSocket(server) {
     const wss = new WebSocketServer({
         server,
         path: "/ws",
-        maxPayload: 1024 * 1024
+        maxPayload: 256 * 1024
     });
 
     const heartbeatInterval = setInterval(() => {
@@ -640,19 +651,23 @@ export function initializeWebSocket(server) {
             "http://localhost"
         );
 
-        const userId = url.searchParams.get("userId");
+        const token = url.searchParams.get("token");
+        const payload = verifyAuthToken(token);
 
-        if (!MOCK_USERS.has(userId)) {
+        if (!payload) {
+            metrics.authFailed();
             ws.close(1008, "Unauthorized");
             return;
         }
 
-        ws.userId = userId;
+        ws.userId = payload.sub;
+        ws.username = payload.username;
         ws.room = null;
-
         ws.isAlive = true;
 
-        console.log(`Connected: ${userId}`);
+        metrics.connectionOpened();
+
+        console.log(`Connected: ${ws.username} (${ws.userId})`);
 
         ws.on("message", async (data, isBinary) => {
             try {
