@@ -106,6 +106,12 @@ async function getRoom(documentId, userId) {
                     shape => [shape.id, shape]
                 )
             ),
+            shapeVersions: new Map(
+                (document.canvas?.shapes || []).map(shape => [
+                    shape.id,
+                    typeof shape.version === "number" ? shape.version : 0
+                ])
+            ),
             processedOperations: new Map(),
             saveQueue: Promise.resolve()
         };
@@ -245,6 +251,13 @@ function validateOperation(message) {
         return false;
     }
 
+    if (
+        message.baseVersion !== undefined &&
+        (!Number.isInteger(message.baseVersion) || message.baseVersion < 0)
+    ) {
+        return false;
+    }
+
     if (message.type === "element.created") {
         return isValidShape(message.payload.element);
     }
@@ -279,12 +292,14 @@ function broadcastToRoom(room, message, sender) {
     }
 }
 
-function applyOperation(shapes, message) {
+function applyOperation(shapes, message, version) {
     const nextShapes = new Map(shapes);
 
     switch (message.type) {
         case "element.created": {
-            const element = message.payload.element;
+            const element = typeof version === "number"
+            ? { ...message.payload.element, version }
+            : message.payload.element;
 
             if (nextShapes.has(element.id)) {
                 throw new Error("Element already exists");
@@ -295,7 +310,9 @@ function applyOperation(shapes, message) {
         }
 
         case "element.updated": {
-            const element = message.payload.element;
+            const element = typeof version === "number"
+            ? { ...message.payload.element, version }
+            : message.payload.element;
 
             if (!nextShapes.has(element.id)) {
                 throw new Error("Element does not exist");
@@ -340,11 +357,36 @@ async function processOperation(room, ws, message) {
             return;
         }
 
+        const targetShapeId = message.type === "element.deleted"
+        ? message.payload.elementId
+        : message.payload.element.id;
+
+        if (
+            (message.type === "element.updated" || message.type === "element.deleted") &&
+            typeof message.baseVersion === "number"
+        ) {
+            const currentShapeVersion = room.shapeVersions.get(targetShapeId) ?? 0;
+            if (message.baseVersion < currentShapeVersion) {
+                logSyncEvent("stale_rejected", {
+                    documentId: room.documentId,
+                    operationId: message.operationId,
+                    type: message.type,
+                    shapeId: targetShapeId,
+                    baseVersion: message.baseVersion,
+                    currentShapeVersion,
+                    userId: ws.userId
+                });
+                throw new Error("Shape Conflict: shape was modified at a newer version; please resync");
+            }
+        }
+
+        const nextVersion = room.version + 1;
+
         let nextShapes;
         try {
-            nextShapes = applyOperation(room.shapes, message);
+            nextShapes = applyOperation(room.shapes, message, nextVersion);
         }
-        catch(err) {
+        catch (err) {
             logSyncEvent("rejected", {
                 documentId: room.documentId,
                 operationId: message.operationId,
@@ -355,10 +397,9 @@ async function processOperation(room, ws, message) {
             throw err;
         }
 
-        const nextVersion = room.version + 1;
         const versionFilter = room.version === 0
-            ? { $or: [{ version: 0 }, { version: { $exists: false } }, { version: null }] }
-            : { version: room.version };
+        ? { $or: [{ version: 0 }, { version: { $exists: false } }, { version: null }] }
+        : { version: room.version };
 
         const result = await Document.updateOne(
             {
@@ -379,8 +420,10 @@ async function processOperation(room, ws, message) {
             const expectedRoomVersion = room.version;
             const latest = await Document.findById(room.documentId);
             if (latest) {
+                const latestShapes = latest.canvas?.shapes || [];
                 room.version = latest.version ?? 0;
-                room.shapes = new Map((latest.canvas?.shapes || []).map(shape => [shape.id, shape]));
+                room.shapes = new Map(latestShapes.map(shape => [shape.id, shape]));
+                room.shapeVersions = new Map(latestShapes.map(shape => [shape.id, typeof shape.version === "number" ? shape.version : 0]));
             }
             logSyncEvent("rejected", {
                 documentId: room.documentId,
@@ -394,6 +437,12 @@ async function processOperation(room, ws, message) {
 
         room.version = nextVersion;
         room.shapes = nextShapes;
+        if (message.type === "element.deleted") {
+            room.shapeVersions.delete(targetShapeId);
+        }
+        else {
+            room.shapeVersions.set(targetShapeId, nextVersion);
+        }
 
         room.processedOperations.set(message.operationId, nextVersion);
         
@@ -510,8 +559,15 @@ export function handleRemoteDocumentEvent(event) {
                     const latest = await Document.findById(room.documentId);
                     if (!latest) return;
 
+                    const latestShapes = latest.canvas?.shapes || [];
                     room.version = latest.version ?? 0;
-                    room.shapes = new Map((latest.canvas?.shapes || []).map(shape => [shape.id, shape]));
+                    room.shapes = new Map(latestShapes.map(shape => [shape.id, shape]));
+                    room.shapeVersions = new Map(
+                        latestShapes.map(shape => [
+                            shape.id,
+                            typeof shape.version === "number" ? shape.version : 0
+                        ])
+                    );
 
                     logSyncEvent("snapshot_recovered", {
                         documentId: room.documentId,
@@ -534,9 +590,15 @@ export function handleRemoteDocumentEvent(event) {
                     return;
                 }
 
-                room.shapes = applyOperation(room.shapes, event);
+                room.shapes = applyOperation(room.shapes, event, event.version);
                 if (typeof event.version === "number") {
                     room.version = event.version;
+                }
+                if (event.type === "element.deleted") {
+                    room.shapeVersions.delete(event.payload.elementId);
+                }
+                else if (typeof event.version === "number") {
+                    room.shapeVersions.set(event.payload.element.id, event.version);
                 }
                 room.processedOperations.set(event.operationId, room.version);
 
