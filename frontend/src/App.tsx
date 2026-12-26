@@ -27,12 +27,18 @@ import {
 import { renderCanvas } from "./utils/renderer";
 import {
   ApiError,
-  getCurrentUserId,
   listDocuments,
   createDocument,
   fetchDocument,
 } from "./api/documents";
+import {
+  getAuthToken,
+  getStoredUser,
+  clearAuthSession,
+  type AuthUser,
+} from "./api/auth";
 import { createSocket } from "./api/websocket";
+import AuthOverlay from "./components/AuthOverlay";
 import { Toolbar } from "./components/Toolbar";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
@@ -55,8 +61,11 @@ export default function App() {
 
   const isDevMode = previewMode === "DEV";
 
-  const [currentUserId, setCurrentUserId] = useState<string>(() =>
-    getCurrentUserId()
+  const [authToken, setAuthToken] = useState<string | null>(() =>
+    getAuthToken()
+  );
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() =>
+    getStoredUser()
   );
   const [documentId, setDocumentId] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get("documentId")
@@ -555,9 +564,25 @@ export default function App() {
     }
   }, [recoverFromSnapshot]);
 
+  const handleLogout = useCallback(() => {
+    clearAuthSession();
+    socketRef.current?.close();
+    socketRef.current = null;
+    setAuthToken(null);
+    setAuthUser(null);
+    setDocumentId(null);
+    setDocumentTitle("");
+    setShapes([]);
+    setSelectedId(null);
+    setOnlineUsers([]);
+    setRemoteCursors({});
+    setRoomJoined(false);
+    setWsMessage("");
+  }, []);
+
   // Resolve a document ID when none is present in the URL
   useEffect(() => {
-    if (documentId) return;
+    if (!authToken || documentId) return;
 
     let isEffectActive = true;
     let attempt = 0;
@@ -581,7 +606,6 @@ export default function App() {
 
         const targetId = targetDoc._id as string;
         const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set("userId", currentUserId);
         nextUrl.searchParams.set("documentId", targetId);
         window.history.replaceState(null, "", nextUrl.toString());
 
@@ -590,7 +614,12 @@ export default function App() {
       } catch (error) {
         if (!isEffectActive) return;
 
-        if (error instanceof ApiError && (error.status === 401 || error.status === 404)) {
+        if (error instanceof ApiError && error.status === 401) {
+          handleLogout();
+          return;
+        }
+
+        if (error instanceof ApiError && error.status === 404) {
           setConnectionStatus("error");
           setWsMessage("Could not access user documents.");
           return;
@@ -616,12 +645,13 @@ export default function App() {
         window.clearTimeout(timer);
       }
     };
-  }, [documentId, currentUserId, connectTrigger]);
+  }, [documentId, authToken, connectTrigger, handleLogout]);
 
   // Reconnect with exponential backoff + resync latest persisted document state + rejoin room
   useEffect(() => {
-    if (!documentId) return;
+    if (!authToken || !documentId) return;
     const activeDocId = documentId;
+    const activeToken = authToken;
 
     let isEffectActive = true;
     let attempt = 0;
@@ -648,9 +678,14 @@ export default function App() {
       } catch (error) {
         if (!isEffectActive) return;
 
+        if (error instanceof ApiError && error.status === 401) {
+          handleLogout();
+          return;
+        }
+
         if (
           error instanceof ApiError &&
-          (error.status === 400 || error.status === 401 || error.status === 404)
+          (error.status === 400 || error.status === 404)
         ) {
           setConnectionStatus("error");
           setRoomJoined(false);
@@ -676,7 +711,7 @@ export default function App() {
         return;
       }
 
-      const socket = createSocket(activeDocId, currentUserId);
+      const socket = createSocket(activeDocId, activeToken);
       socketRef.current = socket;
 
       socket.onopen = () => {
@@ -712,8 +747,9 @@ export default function App() {
         setRemoteCursors({});
 
         if (event.code === 1008) {
+          handleLogout();
           setConnectionStatus("error");
-          setWsMessage("Unauthorized WebSocket connection.");
+          setWsMessage("Session expired. Please sign in again.");
           return;
         }
 
@@ -752,7 +788,7 @@ export default function App() {
         socketRef.current = null;
       }
     };
-  }, [documentId, currentUserId, connectTrigger, handleServerMessage]);
+  }, [documentId, authToken, connectTrigger, handleServerMessage, handleLogout]);
 
   const flushCursor = useCallback((x: number, y: number) => {
     const socket = socketRef.current;
@@ -812,22 +848,9 @@ export default function App() {
     setConnectTrigger((prev) => prev + 1);
   }
 
-  function handleSwitchUser(nextUserId: string) {
-    if (nextUserId === currentUserId) return;
-    const nextUrl = new URL(window.location.href);
-    nextUrl.searchParams.set("userId", nextUserId);
-    nextUrl.searchParams.delete("documentId");
-    window.history.replaceState(null, "", nextUrl.toString());
-
-    setCurrentUserId(nextUserId);
-    setDocumentId(null);
-    setDocumentTitle("");
-    setShapes([]);
-    setSelectedId(null);
-    setOnlineUsers([]);
-    setRemoteCursors({});
-    setRoomJoined(false);
-    setReconnectAttempt(0);
+  function handleAuthenticated(token: string, user: AuthUser) {
+    setAuthToken(token);
+    setAuthUser(user);
     setConnectionStatus("connecting");
     setWsMessage("");
   }
@@ -1695,9 +1718,13 @@ export default function App() {
         connectionStatus={connectionStatus}
         reconnectAttempt={reconnectAttempt}
         wsMessage={wsMessage}
-        currentUserId={currentUserId}
-        onSwitchUser={handleSwitchUser}
+        currentUsername={authUser?.username ?? "guest"}
+        onLogout={handleLogout}
       />
+
+      {(!authToken || !authUser) && (
+        <AuthOverlay onAuthenticated={handleAuthenticated} />
+      )}
 
       {(!isConnected || wsMessage) && (
         <div className="offline-banner">

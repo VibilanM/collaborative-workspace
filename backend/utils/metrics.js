@@ -16,7 +16,7 @@ const state = {
 };
 
 function pruneOldTimestamps(now) {
-    const cutoff = now = WINDOW_MS;
+    const cutoff = now - WINDOW_MS;
     while (state.eventTimeStamps.length > 0 && state.eventTimeStamps[0] < cutoff) {
         state.eventTimeStamps.shift();
     }
@@ -35,7 +35,7 @@ export const metrics = {
     },
 
     connectionClosed() {
-        state.activeConections = Math.max(0, state.activeConnections - 1);
+        state.activeConnections = Math.max(0, state.activeConnections - 1);
     },
 
     authFailed() {
@@ -79,7 +79,7 @@ export const metrics = {
             authFailures: state.authFailures,
             unauthorizedRoomJoins: state.unauthorizedRoomJoins,
             eventsAccepted: state.eventsAccepted,
-            eventsDuplicate: state.eventsAccepted,
+            eventsDuplicate: state.eventsDuplicate,
             eventsRejected: state.eventsRejected,
             cursorMoves: state.cursorMoves,
             errorsTotal: state.errorsTotal,

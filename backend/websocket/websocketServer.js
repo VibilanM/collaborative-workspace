@@ -10,11 +10,6 @@ import Document from "../models/document.model.js";
 const rooms = new Map();
 const roomLoads = new Map();
 
-const MOCK_USERS = new Set([
-    "user-123",
-    "user-456"
-]);
-
 function getOnlineUsers(room) {
     return [...room.connectionsByUser.keys()];
 }
@@ -227,7 +222,7 @@ function isValidShape(shape) {
             Array.isArray(shape.points) &&
             shape.points.length <= 5000 &&
             shape.points.every(
-                pt => Array.isArray(pt) && pt.length >= 2 && isNumber(pt[0]) && isNumber(pt[1])
+                pt => Array.isArray(pt) && pt.length >= 2 && pt.length <= 3 && isNumber(pt[0]) && isNumber(pt[1])
             )
         );
     }
@@ -705,6 +700,7 @@ export function initializeWebSocket(server) {
                     }
 
                     if (!room) {
+                        metrics.unauthorizedRoomJoin();
                         throw new Error("Document not found or inaccessible");
                     }
 
@@ -758,7 +754,7 @@ export function initializeWebSocket(server) {
                     }
 
                     console.log(
-                        `${userId} joined ${documentId}`
+                        `${ws.username} joined ${documentId}`
                     );
 
                     return;
@@ -791,12 +787,22 @@ export function initializeWebSocket(server) {
                         throw new Error("No room joined");
                     }
 
-                    const x = message.payload?.x;
-                    const y = message.payload?.y;
+                    if (
+                        !message.payload ||
+                        typeof message.payload !== "object" ||
+                        Array.isArray(message.payload)
+                    ) {
+                        throw new Error("Invalid cursor payload");
+                    }
+
+                    const x = message.payload.x;
+                    const y = message.payload.y;
 
                     if (!isNumber(x) || !isNumber(y)) {
                         throw new Error("Invalid cursor coordinates");
                     }
+
+                    metrics.recordEvent("cursor");
 
                     broadcastToRoom(
                         ws.room,
@@ -829,6 +835,8 @@ export function initializeWebSocket(server) {
                 throw new Error("Unknown message type");
 
             } catch (error) {
+                metrics.recordEvent("rejected");
+                metrics.recordError(error.message);
                 logSyncEvent("rejected", {
                     documentId: ws.room?.documentId ?? null,
                     userId: ws.userId,
@@ -849,10 +857,12 @@ export function initializeWebSocket(server) {
         });
 
         ws.on("close", () => {
+            metrics.connectionClosed();
             leaveRoom(ws);
         });
 
         ws.on("error", error => {
+            metrics.recordError(error.message);
             console.error(
                 "WebSocket connection error:",
                 error.message

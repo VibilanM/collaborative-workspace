@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import Document from "../models/document.model.js";
-import User from "../models/document.model.js";
+import User from "../models/user.model.js";
 import { publishDocumentUpdate } from "../config/redis.js";
 
 function validId(id) {
@@ -126,13 +126,6 @@ async function addCollaborator(req, res) {
     if (!validId(req.params.id)) {
         return res.status(400).json({
             error: "Invalid document ID"
-        });
-    }
-
-    const userId = req.body?.userId;
-    if (typeof userId !== "string" || userId.trim().length === 0) {
-        return res.status(400).json({
-            error: "Valid userId is required"
         });
     }
 

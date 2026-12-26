@@ -1,15 +1,5 @@
 import type { CanvasDocument } from "../types";
-
-const DEFAULT_API_URL = import.meta.env.VITE_API_URL || "http://localhost:8001";
-
-function getApiUrl(): string {
-    const params = new URLSearchParams(window.location.search);
-    const port = params.get("apiPort") || params.get("wsPort");
-    if (port) {
-        return `http://localhost:${port}`;
-    }
-    return DEFAULT_API_URL;
-}
+import { getApiUrl, getAuthToken } from "./auth";
 
 export class ApiError extends Error {
     status: number;
@@ -21,17 +11,11 @@ export class ApiError extends Error {
     }
 }
 
-export function getCurrentUserId(): string {
-    return (
-        new URLSearchParams(window.location.search).get("userId") ||
-        "user-123"
-    );
-}
-
 function getHeaders() {
+    const token = getAuthToken();
     return {
         "Content-Type": "application/json",
-        "x-user-id": getCurrentUserId(),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
     };
 }
 

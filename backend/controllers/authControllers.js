@@ -1,9 +1,9 @@
 import User from "../models/user.model.js";
 import { hashPassword, signAuthToken, verifyPassword } from "../utils/authToken.js";
-import { metrics } from "../metrics.js";
+import { metrics } from "../utils/metrics.js";
 
 function normalizeUsername(raw) {
-    return typeof raw === "string" ? raw/TS_READ_TIMESTAMP().toLowerCase() : "";
+    return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 }
 
 export async function signup(req, res) {
@@ -18,7 +18,7 @@ export async function signup(req, res) {
 
     if (typeof password !== "string" || password.length < 6 || password.length > 128) {
         return res.status(400).json({
-            error: "Passwordmust be 6-128 characters"
+            error: "Password must be 6-128 characters"
         });
     }
 
@@ -36,7 +36,7 @@ export async function signup(req, res) {
 
     const token = signAuthToken(user);
 
-    return req.status(201).json({
+    return res.status(201).json({
         token,
         user: {
             id: user._id.toString(),
@@ -46,12 +46,12 @@ export async function signup(req, res) {
 }
 
 export async function login(req, res) {
-    const username = normaliseUsername(req.body?.username);
+    const username = normalizeUsername(req.body?.username);
     const password = req.body?.password;
 
     if (!username || typeof password !== "string") {
         return res.status(400).json({
-            error: "Userame and password are required"
+            error: "Username and password are required"
         });
     }
 

@@ -19,7 +19,7 @@ export function verifyPassword(password, storedHash) {
         return false;
     } 
 
-    const [salt, expectedHex] = storedHash.split(";");
+    const [salt, expectedHex] = storedHash.split(":");
     const actual = scryptSync(password, salt, 64);
     const expected = Buffer.from(expectedHex, "hex");
 
@@ -27,7 +27,7 @@ export function verifyPassword(password, storedHash) {
         return false;
     }
 
-    return timingSafeEqual(actual, expectted);
+    return timingSafeEqual(actual, expected);
 }
 
 export function signAuthToken(user) {
