@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Document from "../models/document.model.js";
+import User from "../models/document.model.js";
 import { publishDocumentUpdate } from "../config/redis.js";
 
 function validId(id) {
@@ -135,6 +136,23 @@ async function addCollaborator(req, res) {
         });
     }
 
+    const rawTarget = req.body?.userId || req.body?.username;
+    if (typeof rawTarget !== "string" || rawTarget.trim().length === 0) {
+        return res.status(400).json({
+            error: "Valid userId or username is required"
+        });
+    }
+
+    const target = rawTarget.trim();
+
+    const targetUser = mongoose.isValidObjectId(target) ? await User.findById(target) : await User.findOne({ username: target.toLowerCase() });
+
+    if (!targetUser) {
+        return res.status(404).json({
+            error: "Collaborator user not found"
+        });
+    }
+
     const document = await Document.findOneAndUpdate(
         {
             _id: req.params.id,
@@ -142,7 +160,7 @@ async function addCollaborator(req, res) {
         },
         {
             $addToSet: {
-                collaborators: userId.trim()
+                collaborators: targetUser._id.toString()
             }
         },
         {
