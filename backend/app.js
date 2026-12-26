@@ -1,23 +1,30 @@
 import express from "express";
 import cors from "cors";
 import healthRoutes from "./routes/healthRoutes.js";
+import authRoutes from "./routes/authRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
-import { mockAuth } from "./middleware/mockAuth.middleware.js";
+import { requireAuth } from "./middleware/auth.middleware.js";
 import errorHandler from "./middleware/error.middleware.js";
 import canvasRoutes from "./routes/canvasRoutes.js";
+import { metrics } from "./utils/metrics.js";
 
 const app = express();
 
 app.use(cors({
     origin: "http://localhost:5173"
 }));
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json({ limit: "1mb" }));
 
 app.use("/health", healthRoutes);
+app.get("/metrics", (req, res) => {
+    res.status(200).json(metrics.getSnapshot());
+});
 
-app.use("/documents", mockAuth, documentRoutes);
+app.use("/auth", authRoutes);
 
-app.use("/documents", mockAuth, canvasRoutes);
+app.use("/documents", requireAuth, documentRoutes);
+
+app.use("/documents", requireAuth, canvasRoutes);
 
 app.use((req, res) => {
     res.status(404).json({
