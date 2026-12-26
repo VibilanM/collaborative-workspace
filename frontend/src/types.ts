@@ -122,6 +122,7 @@ export type OperationType =
 export type ElementOperation = {
   type: OperationType;
   operationId: string;
+  baseVersion?: number;
   version?: number;
   payload:
     | { element: Shape }

@@ -194,6 +194,7 @@ export default function App() {
       const message: ElementOperation = {
         ...operation,
         operationId: crypto.randomUUID(),
+        baseVersion: docVersionRef.current,
       };
 
       socket.send(JSON.stringify(message));
@@ -541,7 +542,12 @@ export default function App() {
       case "error": {
         console.error("Server rejected operation:", message.payload.message);
         setWsMessage(message.payload.message);
-        if (message.payload.message.toLowerCase().includes("conflict")) {
+        const lower = message.payload.message.toLowerCase();
+        if (
+          lower.includes("conflict") ||
+          lower.includes("stale") ||
+          lower.includes("does not exist")
+        ) {
           void recoverFromSnapshot();
         }
         return;
