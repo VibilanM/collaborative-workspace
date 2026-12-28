@@ -44,6 +44,14 @@ const documentSchema = new mongoose.Schema(
             },
             default: {}
         },
+        collaboratorStatus: {
+            type: Map,
+            of: {
+                type: String,
+                enum: ["invited", "accepted"]
+            },
+            default: {}
+        },
         version: {
             type: Number,
             default: 0,
@@ -75,6 +83,24 @@ export function getDocumentRole(document, userId) {
     }
 
     return role === "viewer" ? "viewer" : "editor";
+}
+
+export function getCollaboratorStatus(document, userId) {
+    if (!document || !userId) return null;
+    if (document.ownerId === userId) return "accepted";
+    if (!Array.isArray(document.collaborators) || !document.collaborators.includes(userId)) {
+        return null;
+    }
+
+    const statuses = document.collaboratorStatus;
+    let status;
+    if (statuses instanceof Map) {
+        status = statuses.get(userId);
+    } else if (statuses && typeof statuses === "object") {
+        status = statuses[userId];
+    }
+
+    return status === "invited" ? "invited" : "accepted";
 }
 
 const Document = mongoose.model("Document", documentSchema);

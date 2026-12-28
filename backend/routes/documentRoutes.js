@@ -8,7 +8,9 @@ import {
     deleteDocument,
     addCollaborator,
     updateCollaboratorRole,
-    removeCollaborator
+    removeCollaborator,
+    acceptInvite,
+    declineInvite
 } from "../controllers/documentControllers.js";
 
 import {
@@ -26,6 +28,8 @@ router.get("/:id", getDocument);
 router.patch("/:id", validateRenameDocument, renameDocument);
 
 router.post("/:id/collaborators", addCollaborator);
+router.post("/:id/collaborators/accept", acceptInvite);
+router.post("/:id/collaborators/decline", declineInvite);
 router.patch("/:id/collaborators/:targetUserId", updateCollaboratorRole);
 router.delete("/:id/collaborators/:targetUserId", removeCollaborator);
 

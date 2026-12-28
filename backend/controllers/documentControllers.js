@@ -1,8 +1,12 @@
 import mongoose from "mongoose";
-import Document, { getDocumentRole } from "../models/document.model.js";
+import Document, { getCollaboratorStatus, getDocumentRole } from "../models/document.model.js";
 import User from "../models/user.model.js";
 import { publishDocumentUpdate } from "../config/redis.js";
-import { syncRoomCollaborator, syncRoomTitle } from "../websocket/websocketServer.js";
+import {
+    syncRoomCollaborator,
+    syncRoomCollaboratorAccepted,
+    syncRoomTitle
+} from "../websocket/websocketServer.js";
 
 function validId(id) {
     return mongoose.isValidObjectId(id);
@@ -47,18 +51,22 @@ async function enrichDocuments(docs, currentUserId) {
 
     return plainDocs.map((d) => {
         const myRole = getDocumentRole(d, currentUserId);
+        const myInviteStatus = getCollaboratorStatus(d, currentUserId);
         const collaboratorDetails = (d.collaborators || []).map((cId) => {
             const role = d.collaboratorRoles?.[cId] === "viewer" ? "viewer" : "editor";
+            const status = d.collaboratorStatus?.[cId] === "invited" ? "invited" : "accepted";
             return {
                 userId: cId,
                 username: usernameById.get(cId) || cId,
-                role
+                role,
+                status
             };
         });
 
         return {
             ...d,
             myRole,
+            myInviteStatus,
             ownerUsername: usernameById.get(d.ownerId) || d.ownerId,
             collaboratorDetails,
             shapesCount: Array.isArray(d.canvas?.shapes) ? d.canvas.shapes.length : 0
@@ -256,6 +264,12 @@ async function addCollaborator(req, res) {
         });
     }
 
+    const alreadyCollaborator = existing.collaborators.includes(targetId);
+    const currentStatus = alreadyCollaborator
+        ? getCollaboratorStatus(existing, targetId)
+        : "invited";
+    const nextStatus = alreadyCollaborator ? currentStatus : "invited";
+
     const document = await Document.findOneAndUpdate(
         {
             _id: req.params.id,
@@ -266,7 +280,8 @@ async function addCollaborator(req, res) {
                 collaborators: targetId
             },
             $set: {
-                [`collaboratorRoles.${targetId}`]: role
+                [`collaboratorRoles.${targetId}`]: role,
+                [`collaboratorStatus.${targetId}`]: nextStatus
             }
         },
         {
@@ -279,7 +294,7 @@ async function addCollaborator(req, res) {
     }
 
     const docId = document._id.toString();
-    syncRoomCollaborator(docId, targetId, role);
+    syncRoomCollaborator(docId, targetId, role, nextStatus);
 
     try {
         await publishDocumentUpdate(docId, {
@@ -287,7 +302,8 @@ async function addCollaborator(req, res) {
             type: "collaborator.updated",
             payload: {
                 userId: targetId,
-                role
+                role,
+                status: nextStatus
             }
         });
     }
@@ -402,7 +418,8 @@ async function removeCollaborator(req, res) {
                 collaborators: targetUserId
             },
             $unset: {
-                [`collaboratorRoles.${targetUserId}`]: ""
+                [`collaboratorRoles.${targetUserId}`]: "",
+                [`collaboratorStatus.${targetUserId}`]: ""
             }
         },
         {
@@ -429,6 +446,108 @@ async function removeCollaborator(req, res) {
     return res.status(200).json(await enrichDocument(document, req.user.id));
 }
 
+async function acceptInvite(req, res) {
+    const { id } = req.params;
+    if (!validId(id)) {
+        return res.status(400).json({
+            error: "Invalid document ID"
+        });
+    }
+
+    const existing = await Document.findOne({
+        _id: id,
+        collaborators: req.user.id
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    const document = await Document.findOneAndUpdate(
+        {
+            _id: id,
+            collaborators: req.user.id
+        },
+        {
+            $set: {
+                [`collaboratorStatus.${req.user.id}`]: "accepted"
+            }
+        },
+        {
+            returnDocument: "after"
+        }
+    );
+
+    const docId = document._id.toString();
+    syncRoomCollaboratorAccepted(docId, req.user.id);
+
+    try {
+        await publishDocumentUpdate(docId, {
+            source: "rest",
+            type: "collaborator.accepted",
+            payload: {
+                userId: req.user.id
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish collaborator.accepted to Redis:", err.message);
+    }
+
+    return res.status(200).json(await enrichDocument(document, req.user.id));
+}
+
+async function declineInvite(req, res) {
+    const { id } = req.params;
+    if (!validId(id)) {
+        return res.status(400).json({
+            error: "Invalid document ID"
+        });
+    }
+
+    const existing = await Document.findOne({
+        _id: id,
+        collaborators: req.user.id
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    await Document.updateOne(
+        {
+            _id: id,
+            collaborators: req.user.id
+        },
+        {
+            $pull: {
+                collaborators: req.user.id
+            },
+            $unset: {
+                [`collaboratorRoles.${req.user.id}`]: "",
+                [`collaboratorStatus.${req.user.id}`]: ""
+            }
+        }
+    );
+
+    syncRoomCollaborator(id, req.user.id, null);
+
+    try {
+        await publishDocumentUpdate(id, {
+            source: "rest",
+            type: "collaborator.removed",
+            payload: {
+                userId: req.user.id
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish collaborator.removed to Redis:", err.message);
+    }
+
+    return res.status(204).end();
+}
+
 export {
     createDocument,
     listDocuments,
@@ -437,5 +556,7 @@ export {
     deleteDocument,
     addCollaborator,
     updateCollaboratorRole,
-    removeCollaborator
+    removeCollaborator,
+    acceptInvite,
+    declineInvite
 };

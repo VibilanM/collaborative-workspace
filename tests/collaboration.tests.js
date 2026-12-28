@@ -115,6 +115,21 @@ test("supports signup/login and verifies document membership before joining room
         .set("Authorization", `Bearer ${alice.token}`)
         .send({ username: "bob" });
     assert.equal(shareRes.status, 200);
+    assert.equal(shareRes.body.collaboratorDetails[0].status, "invited");
+    assert.equal(shareRes.body.collaboratorDetails[0].username, "bob");
+
+    // Invited user cannot join WebSocket room before accepting
+    bobWs.send(JSON.stringify({ type: "room.join", payload: { documentId: docId } }));
+    const inviteErr = await bobWs.nextMsg();
+    assert.equal(inviteErr.type, "error");
+    assert.match(inviteErr.payload.message, /accept/i);
+
+    const acceptRes = await request(app)
+        .post(`/documents/${docId}/collaborators/accept`)
+        .set("Authorization", `Bearer ${bob.token}`);
+    assert.equal(acceptRes.status, 200);
+    assert.equal(acceptRes.body.collaboratorDetails[0].status, "accepted");
+    assert.equal(acceptRes.body.collaboratorDetails[0].role, "editor");
 
     bobWs.send(JSON.stringify({ type: "room.join", payload: { documentId: docId } }));
     const joined = await bobWs.nextMsg();
@@ -173,6 +188,12 @@ test("handles duplicate operations, reconnect catch-up, 3-client concurrency, an
         .post(`/documents/${docId}/collaborators`)
         .set("Authorization", `Bearer ${alice.token}`)
         .send({ username: "carol" });
+    await request(app)
+        .post(`/documents/${docId}/collaborators/accept`)
+        .set("Authorization", `Bearer ${bob.token}`);
+    await request(app)
+        .post(`/documents/${docId}/collaborators/accept`)
+        .set("Authorization", `Bearer ${carol.token}`);
 
     const [wsA, wsB, wsC] = await Promise.all([
         connectWs(alice.token),
@@ -275,16 +296,26 @@ test("enforces owner, editor, and viewer permissions and includes usernames in p
     assert.equal(docRes.body.myRole, "owner");
 
     // Invite bob as editor and carol as viewer
-    await request(app)
+    const bobInvite = await request(app)
         .post(`/documents/${docId}/collaborators`)
         .set("Authorization", `Bearer ${alice.token}`)
         .send({ username: "bob", role: "editor" })
         .expect(200);
+    assert.equal(bobInvite.body.collaboratorDetails[0].status, "invited");
 
     await request(app)
         .post(`/documents/${docId}/collaborators`)
         .set("Authorization", `Bearer ${alice.token}`)
         .send({ username: "carol", role: "viewer" })
+        .expect(200);
+
+    await request(app)
+        .post(`/documents/${docId}/collaborators/accept`)
+        .set("Authorization", `Bearer ${bob.token}`)
+        .expect(200);
+    await request(app)
+        .post(`/documents/${docId}/collaborators/accept`)
+        .set("Authorization", `Bearer ${carol.token}`)
         .expect(200);
 
     // Editor & Viewer cannot rename or delete (403)
@@ -357,6 +388,8 @@ test("enforces owner, editor, and viewer permissions and includes usernames in p
     const roleMsg = await wsB.nextMsg();
     assert.equal(roleMsg.type, "role.updated");
     assert.equal(roleMsg.payload.role, "viewer");
+    const collabUpdated = await wsB.nextMsg();
+    assert.equal(collabUpdated.type, "collaborators.updated");
 
     wsB.send(JSON.stringify({
         type: "element.created",

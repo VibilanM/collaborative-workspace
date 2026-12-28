@@ -5,7 +5,7 @@ import { logSyncEvent } from "../utils/syncLogger.js";
 import { verifyAuthToken } from "../utils/authToken.js";
 import { metrics } from "../utils/metrics.js";
 
-import Document, { getDocumentRole } from "../models/document.model.js";
+import Document, { getCollaboratorStatus, getDocumentRole } from "../models/document.model.js";
 
 const rooms = new Map();
 const roomLoads = new Map();
@@ -39,6 +39,21 @@ function extractRolesMap(document) {
     return map;
 }
 
+function extractStatusMap(document) {
+    const map = new Map();
+    const raw = document.collaboratorStatus;
+    if (raw instanceof Map) {
+        for (const [k, v] of raw.entries()) {
+            map.set(k, v === "invited" ? "invited" : "accepted");
+        }
+    } else if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw)) {
+            map.set(k, v === "invited" ? "invited" : "accepted");
+        }
+    }
+    return map;
+}
+
 function addConnectionToRoom(room, ws) {
     const userId = ws.userId;
 
@@ -60,10 +75,9 @@ function addConnectionToRoom(room, ws) {
 }
 
 function canAccessRoom(room, userId) {
-    return (
-        room.ownerId === userId ||
-        room.collaborators.has(userId)
-    );
+    if (room.ownerId === userId) return true;
+    if (!room.collaborators.has(userId)) return false;
+    return room.statusesByUser.get(userId) !== "invited";
 }
 
 async function getRoom(documentId, userId) {
@@ -76,11 +90,15 @@ async function getRoom(documentId, userId) {
         const doc = await Document.findOne({
             _id: documentId,
             collaborators: userId
-        }).select("collaborators collaboratorRoles");
+        }).select("collaborators collaboratorRoles collaboratorStatus");
 
         if (doc) {
             existing.collaborators.add(userId);
             existing.rolesByUser.set(userId, getDocumentRole(doc, userId) || "editor");
+            existing.statusesByUser.set(userId, getCollaboratorStatus(doc, userId) || "accepted");
+            if (getCollaboratorStatus(doc, userId) === "invited") {
+                return "invited";
+            }
             return existing;
         }
 
@@ -106,6 +124,10 @@ async function getRoom(documentId, userId) {
             return null;
         }
 
+        if (getCollaboratorStatus(document, userId) === "invited") {
+            return "invited";
+        }
+
         if (rooms.has(documentId)) {
             const existing = rooms.get(documentId);
             if (canAccessRoom(existing, userId)) {
@@ -114,6 +136,7 @@ async function getRoom(documentId, userId) {
             if ((document.collaborators || []).includes(userId)) {
                 existing.collaborators.add(userId);
                 existing.rolesByUser.set(userId, getDocumentRole(document, userId) || "editor");
+                existing.statusesByUser.set(userId, getCollaboratorStatus(document, userId) || "accepted");
                 return existing;
             }
             return null;
@@ -126,6 +149,7 @@ async function getRoom(documentId, userId) {
             version: document.version ?? 0,
             collaborators: new Set(document.collaborators || []),
             rolesByUser: extractRolesMap(document),
+            statusesByUser: extractStatusMap(document),
             clients: new Set(),
             connectionsByUser: new Map(),
             usernamesByUser: new Map(),
@@ -558,13 +582,26 @@ export function syncRoomTitle(documentId, title) {
     });
 }
 
-export function syncRoomCollaborator(documentId, targetUserId, role) {
+export function syncRoomCollaboratorAccepted(documentId, targetUserId) {
+    const room = rooms.get(documentId);
+    if (!room) return;
+    room.statusesByUser.set(targetUserId, "accepted");
+    broadcastToRoom(room, {
+        type: "collaborators.updated",
+        payload: {
+            documentId
+        }
+    });
+}
+
+export function syncRoomCollaborator(documentId, targetUserId, role, status = "accepted") {
     const room = rooms.get(documentId);
     if (!room) return;
 
     if (role === null) {
         room.collaborators.delete(targetUserId);
         room.rolesByUser.delete(targetUserId);
+        room.statusesByUser.delete(targetUserId);
 
         const userSockets = room.connectionsByUser.get(targetUserId);
         if (userSockets) {
@@ -580,11 +617,16 @@ export function syncRoomCollaborator(documentId, targetUserId, role) {
                 client.close(4003, "Access revoked");
             }
         }
+        broadcastToRoom(room, {
+            type: "collaborators.updated",
+            payload: { documentId }
+        });
         return;
     }
 
     room.collaborators.add(targetUserId);
     room.rolesByUser.set(targetUserId, role === "viewer" ? "viewer" : "editor");
+    room.statusesByUser.set(targetUserId, status === "invited" ? "invited" : "accepted");
 
     const userSockets = room.connectionsByUser.get(targetUserId);
     if (userSockets) {
@@ -598,6 +640,11 @@ export function syncRoomCollaborator(documentId, targetUserId, role) {
             });
         }
     }
+
+    broadcastToRoom(room, {
+        type: "collaborators.updated",
+        payload: { documentId }
+    });
 }
 
 export function handleRemoteDocumentEvent(event) {
@@ -616,7 +663,17 @@ export function handleRemoteDocumentEvent(event) {
     }
 
     if (event.type === "collaborator.updated" && event.payload?.userId) {
-        syncRoomCollaborator(event.documentId, event.payload.userId, event.payload.role);
+        syncRoomCollaborator(
+            event.documentId,
+            event.payload.userId,
+            event.payload.role,
+            event.payload.status
+        );
+        return;
+    }
+
+    if (event.type === "collaborator.accepted" && event.payload?.userId) {
+        syncRoomCollaboratorAccepted(event.documentId, event.payload.userId);
         return;
     }
 
@@ -800,6 +857,10 @@ export function initializeWebSocket(server) {
 
                     if (ws.readyState !== WebSocket.OPEN) {
                         return;
+                    }
+
+                    if (room === "invited") {
+                        throw new Error("Please accept the invitation before opening this document");
                     }
 
                     if (!room) {

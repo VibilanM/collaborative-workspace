@@ -148,6 +148,7 @@ export type CollaboratorDetail = {
   userId: string;
   username: string;
   role: "editor" | "viewer";
+  status: "invited" | "accepted";
 };
 
 export type DocumentSummary = {
@@ -156,6 +157,7 @@ export type DocumentSummary = {
   ownerId: string;
   ownerUsername: string;
   myRole: DocumentRole;
+  myInviteStatus?: "invited" | "accepted";
   collaborators: string[];
   collaboratorDetails: CollaboratorDetail[];
   version: number;
@@ -238,6 +240,12 @@ export type ServerMessage =
       payload: {
         documentId: string;
         message: string;
+      };
+    }
+  | {
+      type: "collaborators.updated";
+      payload: {
+        documentId: string;
       };
     }
   | CursorMessage

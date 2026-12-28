@@ -380,15 +380,18 @@ body {
 }
 
 .user-switcher {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  cursor: pointer;
+  line-height: 1;
   box-shadow: var(--panel-shadow);
   outline: none;
 }
@@ -443,8 +446,8 @@ body {
   position: fixed;
   top: 66px;
   right: 16px;
-  min-width: 180px;
-  max-width: 230px;
+  min-width: 190px;
+  max-width: 240px;
   padding: 12px 14px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
@@ -480,7 +483,14 @@ body {
   gap: 8px;
   margin: 8px 0;
   font-size: 13px;
+  line-height: 1.25;
   color: var(--text-primary);
+}
+
+.online-username {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .online-users li:last-child {
@@ -497,18 +507,23 @@ body {
 }
 
 .mode-toggle-link {
-  background: none;
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.06);
   border: none;
-  color: inherit;
-  font-size: 10.5px;
-  text-decoration: underline;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
   cursor: pointer;
-  padding: 0 2px;
-  opacity: 0.8;
+  padding: 4px 8px;
 }
 
 .mode-toggle-link:hover {
-  opacity: 1;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text-primary);
 }
 
 /* -------------------------------------------------------------
@@ -1364,11 +1379,20 @@ body {
 .doc-role-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 9px;
+  justify-content: center;
+  height: 24px;
+  padding: 0 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
+  line-height: 1;
   letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+
+.top-right-panel .doc-role-badge {
+  height: 34px;
+  padding: 0 12px;
 }
 
 .doc-role-badge.role-owner {
@@ -1384,6 +1408,11 @@ body {
 .doc-role-badge.role-viewer {
   background: rgba(245, 158, 11, 0.18);
   color: #fbbf24;
+}
+
+.doc-role-badge.role-invited {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
 }
 
 .doc-menu-wrap {
@@ -1510,45 +1539,91 @@ body {
 /* -------------------------------------------------------------
    In-Document Rename, Share Trigger & Collaborators Modal
 ------------------------------------------------------------- */
-.document-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.title-edit-trigger,
-.inline-title-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px;
-  border: none;
-  border-radius: 4px;
+.document-title-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
   background: transparent;
-  color: #94a3b8;
-  cursor: pointer;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.title-edit-trigger:hover,
-.inline-title-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+.document-title-btn:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .inline-title-edit {
   display: flex;
   align-items: center;
-  gap: 4px;
 }
 
 .inline-title-edit input {
-  width: 160px;
-  padding: 3px 7px;
+  width: 165px;
+  padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid #6366f1;
   background: #0b0b10;
   color: #ffffff;
   font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  outline: none;
+}
+
+.doc-invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.doc-accept-btn {
+  flex: 1;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: none;
+  background: #6366f1;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.doc-accept-btn:hover:not(:disabled) {
+  background: #5558e6;
+}
+
+.doc-decline-btn {
+  flex: 1;
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid #334155;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.doc-decline-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.share-member-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .viewer-pill {
@@ -1564,13 +1639,15 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
   border: 1px solid #353548;
   background: #1c1c26;
   color: #e2e8f0;
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
 }
 

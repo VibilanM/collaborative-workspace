@@ -17,6 +17,8 @@ import {
   createDocument,
   renameDocument,
   deleteDocument,
+  acceptDocumentInvite,
+  declineDocumentInvite,
 } from "../api/documents";
 
 type HomePageProps = {
@@ -152,6 +154,32 @@ export default function HomePage({
     }
   }
 
+  async function handleAcceptInvite(docId: string) {
+    setBusyId(docId);
+    setError("");
+    try {
+      await acceptDocumentInvite(docId);
+      onOpenDocument(docId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to accept invitation");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleDeclineInvite(docId: string) {
+    setBusyId(docId);
+    setError("");
+    try {
+      await declineDocumentInvite(docId);
+      setDocuments((prev) => prev.filter((d) => d._id !== docId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to decline invitation");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <div className="home-page">
       <header className="home-header">
@@ -273,12 +301,16 @@ export default function HomePage({
               const role = getEffectiveRole(doc);
               const isShared = role !== "owner";
               const isOwner = role === "owner";
+              const isInvited = isShared && doc.myInviteStatus === "invited";
               const isRenaming = renamingDocId === doc._id;
               const collabCount =
                 doc.collaboratorDetails?.length ?? doc.collaborators?.length ?? 0;
               const shapesCount =
                 doc.shapesCount ?? doc.canvas?.shapes?.length ?? 0;
-              const ownerLabel = doc.ownerUsername || doc.ownerId;
+              const ownerLabel =
+                doc.ownerUsername && doc.ownerUsername !== doc.ownerId
+                  ? doc.ownerUsername
+                  : "Owner";
 
               return (
                 <div
@@ -287,16 +319,20 @@ export default function HomePage({
                     isShared ? "doc-card-shared" : "doc-card-owned"
                   }`}
                   onClick={() => {
-                    if (!isRenaming && busyId !== doc._id) {
+                    if (!isRenaming && !isInvited && busyId !== doc._id) {
                       onOpenDocument(doc._id);
                     }
                   }}
                 >
                   <div className="doc-card-top">
                     <span
-                      className={`doc-role-badge role-${role}`}
+                      className={`doc-role-badge ${
+                        isInvited ? "role-invited" : `role-${role}`
+                      }`}
                     >
-                      {role === "owner"
+                      {isInvited
+                        ? "Invited"
+                        : role === "owner"
                         ? "Owner"
                         : role === "editor"
                         ? "Shared · Editor"
@@ -403,7 +439,9 @@ export default function HomePage({
 
                   <div className="doc-card-meta">
                     <span>
-                      {isShared
+                      {isInvited
+                        ? `By @${ownerLabel} · ${role === "editor" ? "Editor" : "Viewer"}`
+                        : isShared
                         ? `By @${ownerLabel}`
                         : `${shapesCount} ${
                             shapesCount === 1 ? "shape" : "shapes"
@@ -421,6 +459,30 @@ export default function HomePage({
                         : ""}
                     </span>
                   </div>
+
+                  {isInvited && (
+                    <div
+                      className="doc-invite-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="doc-accept-btn"
+                        disabled={busyId === doc._id}
+                        onClick={() => void handleAcceptInvite(doc._id)}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        className="doc-decline-btn"
+                        disabled={busyId === doc._id}
+                        onClick={() => void handleDeclineInvite(doc._id)}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}

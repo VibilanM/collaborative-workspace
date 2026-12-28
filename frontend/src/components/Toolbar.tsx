@@ -20,8 +20,6 @@ import {
   Trash2,
   ArrowLeft,
   Users,
-  Check,
-  X,
 } from "lucide-react";
 
 interface ToolbarProps {
@@ -145,53 +143,33 @@ export function Toolbar({
                 onChange={(e) => setDraftTitle(e.target.value)}
                 maxLength={100}
                 autoFocus
+                onFocus={(e) => e.currentTarget.select()}
+                onBlur={() => void saveTitleEdit()}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
-                    void saveTitleEdit();
+                    e.currentTarget.blur();
                   } else if (e.key === "Escape") {
                     setEditingTitle(false);
                   }
                 }}
               />
-              <button
-                type="button"
-                className="inline-title-btn"
-                onClick={() => void saveTitleEdit()}
-                title="Save title"
-              >
-                <Check size={14} />
-              </button>
-              <button
-                type="button"
-                className="inline-title-btn"
-                onClick={() => setEditingTitle(false)}
-                title="Cancel"
-              >
-                <X size={14} />
-              </button>
             </div>
+          ) : isOwner ? (
+            <button
+              type="button"
+              className="document-title-btn"
+              onClick={() => {
+                setDraftTitle(documentTitle || "Untitled Whiteboard");
+                setEditingTitle(true);
+              }}
+              title="Click to rename document"
+            >
+              {documentTitle || "Untitled Whiteboard"}
+            </button>
           ) : (
-            <div className="document-title-row">
-              {documentTitle && (
-                <span className="document-title" title={documentTitle}>
-                  {documentTitle}
-                </span>
-              )}
-              {isOwner && documentTitle && (
-                <button
-                  type="button"
-                  className="title-edit-trigger"
-                  onClick={() => {
-                    setDraftTitle(documentTitle || "");
-                    setEditingTitle(true);
-                  }}
-                  title="Rename document"
-                  aria-label="Rename document"
-                >
-                  <Pencil size={12} />
-                </button>
-              )}
-            </div>
+            <span className="document-title" title={documentTitle}>
+              {documentTitle || "Untitled Whiteboard"}
+            </span>
           )}
 
           <p

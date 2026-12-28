@@ -32,6 +32,8 @@ import {
   ApiError,
   fetchDocument,
   renameDocument,
+  acceptDocumentInvite,
+  declineDocumentInvite,
 } from "./api/documents";
 import {
   getAuthToken,
@@ -62,6 +64,7 @@ export default function App() {
   );
 
   const [activeDocument, setActiveDocument] = useState<DocumentSummary | null>(null);
+  const [pendingInvite, setPendingInvite] = useState<DocumentSummary | null>(null);
   const [documentTitle, setDocumentTitle] = useState("");
   const [myRole, setMyRole] = useState<DocumentRole>("editor");
   const [shareOpen, setShareOpen] = useState(false);
@@ -355,6 +358,7 @@ export default function App() {
     window.history.replaceState(null, "", nextUrl.toString());
 
     setActiveDocument(null);
+    setPendingInvite(null);
     setDocumentTitle("");
     setMyRole("editor");
     setShareOpen(false);
@@ -378,6 +382,7 @@ export default function App() {
     socketRef.current = null;
     setDocumentId(null);
     setActiveDocument(null);
+    setPendingInvite(null);
     setDocumentTitle("");
     setShareOpen(false);
     setShapes([]);
@@ -456,6 +461,21 @@ export default function App() {
       case "access.revoked": {
         alert(message.payload.message || "Your access to this document was removed.");
         handleBackHome();
+        return;
+      }
+
+      case "collaborators.updated": {
+        const activeId = documentIdRef.current;
+        if (activeId && activeId === message.payload.documentId) {
+          void fetchDocument(activeId)
+            .then((fresh) => {
+              if (documentIdRef.current === activeId) {
+                setActiveDocument(fresh);
+                setDocumentTitle(fresh.title);
+              }
+            })
+            .catch(() => {});
+        }
         return;
       }
 
@@ -663,6 +683,13 @@ export default function App() {
         const latestDoc = await fetchDocument(activeDocId);
         if (!isEffectActive) return;
 
+        if (latestDoc.myInviteStatus === "invited") {
+          setPendingInvite(latestDoc);
+          setConnectionStatus("disconnected");
+          return;
+        }
+
+        setPendingInvite(null);
         setActiveDocument(latestDoc);
         setDocumentTitle(latestDoc.title || "Untitled Whiteboard");
         setMyRole(latestDoc.myRole ?? "editor");
@@ -1702,6 +1729,54 @@ export default function App() {
     );
   }
 
+  if (pendingInvite) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="auth-brand">
+            <span className="auth-logo-dot" />
+            <span>Board Invitation</span>
+          </div>
+          <h1>{pendingInvite.title}</h1>
+          <p className="auth-subtitle">
+            <strong>@{pendingInvite.ownerUsername || "Owner"}</strong> invited you to collaborate as{" "}
+            <strong>{pendingInvite.myRole === "viewer" ? "Viewer" : "Editor"}</strong>.
+          </p>
+          <div className="doc-invite-actions">
+            <button
+              type="button"
+              className="doc-accept-btn"
+              onClick={async () => {
+                await acceptDocumentInvite(pendingInvite._id);
+                setPendingInvite(null);
+                setConnectTrigger((prev) => prev + 1);
+              }}
+            >
+              Accept & Open
+            </button>
+            <button
+              type="button"
+              className="doc-decline-btn"
+              onClick={async () => {
+                await declineDocumentInvite(pendingInvite._id);
+                handleBackHome();
+              }}
+            >
+              Decline
+            </button>
+          </div>
+          <button
+            type="button"
+            className="auth-switch-btn"
+            onClick={handleBackHome}
+          >
+            Back to documents
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="excalidraw-container"
@@ -1767,7 +1842,11 @@ export default function App() {
       )}
 
       {/* Top Right Online Users Presence Panel */}
-      <OnlineUsers users={onlineUsers} currentUserId={authUser.id} />
+      <OnlineUsers
+        users={onlineUsers}
+        currentUserId={authUser.id}
+        currentUsername={authUser.username}
+      />
 
       {/* Bottom Left Navigation Controls */}
       <BottomControls
@@ -1876,6 +1955,7 @@ export default function App() {
       {shareOpen && activeDocument && (
         <ShareModal
           document={activeDocument}
+          currentUser={authUser}
           onClose={() => setShareOpen(false)}
           onDocumentUpdated={(updated) => {
             setActiveDocument(updated);

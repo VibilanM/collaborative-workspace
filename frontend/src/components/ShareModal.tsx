@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import { X, UserPlus, Trash2 } from "lucide-react";
 import type { DocumentSummary } from "../types";
+import type { AuthUser } from "../api/auth";
 import {
   addCollaborator,
   updateCollaboratorRole,
@@ -10,12 +11,14 @@ import {
 
 type ShareModalProps = {
   document: DocumentSummary;
+  currentUser: AuthUser;
   onClose: () => void;
   onDocumentUpdated: (updated: DocumentSummary) => void;
 };
 
 export default function ShareModal({
   document,
+  currentUser,
   onClose,
   onDocumentUpdated,
 }: ShareModalProps) {
@@ -26,6 +29,12 @@ export default function ShareModal({
 
   const isOwner = (document.myRole ?? "owner") === "owner";
   const collaboratorDetails = document.collaboratorDetails ?? [];
+  const ownerDisplay =
+    document.ownerUsername && document.ownerUsername !== document.ownerId
+      ? document.ownerUsername
+      : document.ownerId === currentUser.id
+      ? currentUser.username
+      : document.ownerId;
 
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
@@ -79,7 +88,7 @@ export default function ShareModal({
             <h2>Share "{document.title}"</h2>
             <p className="share-subtitle">
               {isOwner
-                ? "Invite collaborators by username and choose Editor or Viewer access."
+                ? "Invite collaborators by username. Newly added users appear as Invited until they accept."
                 : "Only the document owner can add or change collaborator permissions."}
             </p>
           </div>
@@ -113,7 +122,7 @@ export default function ShareModal({
             </select>
             <button type="submit" disabled={submitting}>
               <UserPlus size={15} />
-              <span>{submitting ? "Adding..." : "Add"}</span>
+              <span>{submitting ? "Inviting..." : "Invite"}</span>
             </button>
           </form>
         )}
@@ -123,7 +132,7 @@ export default function ShareModal({
         <div className="share-members-list">
           <div className="share-member-row">
             <div>
-              <strong>@{document.ownerUsername || document.ownerId}</strong>
+              <strong>@{ownerDisplay}</strong>
             </div>
             <span className="doc-role-badge role-owner">Owner</span>
           </div>
@@ -131,43 +140,55 @@ export default function ShareModal({
           {collaboratorDetails.length === 0 ? (
             <p className="share-empty">No collaborators yet.</p>
           ) : (
-            collaboratorDetails.map((collab) => (
-              <div key={collab.userId} className="share-member-row">
-                <span>@{collab.username}</span>
+            collaboratorDetails.map((collab) => {
+              const isInvited = collab.status === "invited";
+              return (
+                <div key={collab.userId} className="share-member-row">
+                  <div className="share-member-identity">
+                    <span>@{collab.username || collab.userId}</span>
+                    {isInvited && (
+                      <span className="doc-role-badge role-invited">
+                        Invited
+                      </span>
+                    )}
+                  </div>
 
-                <div className="share-member-controls">
-                  {isOwner ? (
-                    <>
-                      <select
-                        value={collab.role}
-                        onChange={(e) =>
-                          void handleRoleChange(
-                            collab.userId,
-                            e.target.value as "editor" | "viewer"
-                          )
-                        }
-                        aria-label={`Role for ${collab.username}`}
-                      >
-                        <option value="editor">Editor</option>
-                        <option value="viewer">Viewer</option>
-                      </select>
-                      <button
-                        type="button"
-                        className="share-remove-btn"
-                        title={`Remove @${collab.username}`}
-                        onClick={() => void handleRemove(collab.userId)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </>
-                  ) : (
-                    <span className={`doc-role-badge role-${collab.role}`}>
-                      {collab.role === "editor" ? "Editor" : "Viewer"}
-                    </span>
-                  )}
+                  <div className="share-member-controls">
+                    {isOwner ? (
+                      <>
+                        <select
+                          value={collab.role}
+                          onChange={(e) =>
+                            void handleRoleChange(
+                              collab.userId,
+                              e.target.value as "editor" | "viewer"
+                            )
+                          }
+                          aria-label={`Role for ${collab.username}`}
+                        >
+                          <option value="editor">Editor</option>
+                          <option value="viewer">Viewer</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="share-remove-btn"
+                          title={`Remove @${collab.username}`}
+                          onClick={() => void handleRemove(collab.userId)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    ) : (
+                      !isInvited && (
+                        <span className={`doc-role-badge role-${collab.role}`}>
+                          {collab.role === "editor" ? "Editor" : "Viewer"}
+                        </span>
+                      )
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

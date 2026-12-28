@@ -190,6 +190,42 @@ export async function removeCollaborator(
     return response.json();
 }
 
+export async function acceptDocumentInvite(documentId: string): Promise<DocumentSummary> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${documentId}/collaborators/accept`,
+        {
+            method: "POST",
+            headers: getHeaders(),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to accept invitation"),
+            response.status
+        );
+    }
+
+    return response.json();
+}
+
+export async function declineDocumentInvite(documentId: string): Promise<void> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${documentId}/collaborators/decline`,
+        {
+            method: "POST",
+            headers: getHeaders(),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to decline invitation"),
+            response.status
+        );
+    }
+}
+
 export async function saveCanvas(
     id: string,
     canvas: CanvasDocument
