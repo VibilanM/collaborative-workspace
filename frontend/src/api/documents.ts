@@ -1,4 +1,4 @@
-import type { CanvasDocument } from "../types";
+import type { CanvasDocument, DocumentSummary } from "../types";
 import { getApiUrl, getAuthToken } from "./auth";
 
 export class ApiError extends Error {
@@ -19,7 +19,19 @@ function getHeaders() {
     };
 }
 
-export async function listDocuments() {
+async function parseErrorMessage(response: Response, fallback: string): Promise<string> {
+    try {
+        const data = await response.json();
+        if (data && typeof data.error === "string") {
+            return data.error;
+        }
+    } catch {
+        // Ignore parse failures
+    }
+    return `${fallback} (${response.status})`;
+}
+
+export async function listDocuments(): Promise<DocumentSummary[]> {
     const response = await fetch(
         `${getApiUrl()}/documents`,
         { headers: getHeaders() }
@@ -27,7 +39,7 @@ export async function listDocuments() {
 
     if (!response.ok) {
         throw new ApiError(
-            `Failed to list documents: ${response.status}`,
+            await parseErrorMessage(response, "Failed to list documents"),
             response.status
         );
     }
@@ -35,7 +47,7 @@ export async function listDocuments() {
     return response.json();
 }
 
-export async function createDocument(title: string) {
+export async function createDocument(title: string): Promise<DocumentSummary> {
     const response = await fetch(
         `${getApiUrl()}/documents`,
         {
@@ -47,7 +59,7 @@ export async function createDocument(title: string) {
 
     if (!response.ok) {
         throw new ApiError(
-            `Failed to create document: ${response.status}`,
+            await parseErrorMessage(response, "Failed to create document"),
             response.status
         );
     }
@@ -55,7 +67,7 @@ export async function createDocument(title: string) {
     return response.json();
 }
 
-export async function fetchDocument(id: string) {
+export async function fetchDocument(id: string): Promise<DocumentSummary> {
     const response = await fetch(
         `${getApiUrl()}/documents/${id}`,
         { headers: getHeaders() }
@@ -63,7 +75,114 @@ export async function fetchDocument(id: string) {
 
     if (!response.ok) {
         throw new ApiError(
-            `Failed to load document: ${response.status}`,
+            await parseErrorMessage(response, "Failed to load document"),
+            response.status
+        );
+    }
+
+    return response.json();
+}
+
+export async function renameDocument(id: string, title: string): Promise<DocumentSummary> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${id}`,
+        {
+            method: "PATCH",
+            headers: getHeaders(),
+            body: JSON.stringify({ title }),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to rename document"),
+            response.status
+        );
+    }
+
+    return response.json();
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${id}`,
+        {
+            method: "DELETE",
+            headers: getHeaders(),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to delete document"),
+            response.status
+        );
+    }
+}
+
+export async function addCollaborator(
+    documentId: string,
+    username: string,
+    role: "editor" | "viewer"
+): Promise<DocumentSummary> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${documentId}/collaborators`,
+        {
+            method: "POST",
+            headers: getHeaders(),
+            body: JSON.stringify({ username, role }),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to add collaborator"),
+            response.status
+        );
+    }
+
+    return response.json();
+}
+
+export async function updateCollaboratorRole(
+    documentId: string,
+    targetUserId: string,
+    role: "editor" | "viewer"
+): Promise<DocumentSummary> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${documentId}/collaborators/${targetUserId}`,
+        {
+            method: "PATCH",
+            headers: getHeaders(),
+            body: JSON.stringify({ role }),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to update role"),
+            response.status
+        );
+    }
+
+    return response.json();
+}
+
+export async function removeCollaborator(
+    documentId: string,
+    targetUserId: string
+): Promise<DocumentSummary> {
+    const response = await fetch(
+        `${getApiUrl()}/documents/${documentId}/collaborators/${targetUserId}`,
+        {
+            method: "DELETE",
+            headers: getHeaders(),
+        }
+    );
+
+    if (!response.ok) {
+        throw new ApiError(
+            await parseErrorMessage(response, "Failed to remove collaborator"),
             response.status
         );
     }
@@ -86,7 +205,7 @@ export async function saveCanvas(
 
     if (!response.ok) {
         throw new ApiError(
-            `Failed to save canvas: ${response.status}`,
+            await parseErrorMessage(response, "Failed to save canvas"),
             response.status
         );
     }

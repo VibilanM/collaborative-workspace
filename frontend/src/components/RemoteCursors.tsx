@@ -21,7 +21,8 @@ export default function RemoteCursors({
       {entries.map((cursor) => {
         const screenX = cursor.x * zoom + pan.x;
         const screenY = cursor.y * zoom + pan.y;
-        const color = getUserColor(cursor.userId);
+        const label = cursor.username || cursor.userId;
+        const color = getUserColor(label);
 
         return (
           <div
@@ -43,7 +44,7 @@ export default function RemoteCursors({
               className="remote-cursor-label"
               style={{ backgroundColor: color }}
             >
-              {cursor.userId}
+              @{label}
             </span>
           </div>
         );

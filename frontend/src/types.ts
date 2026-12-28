@@ -137,8 +137,37 @@ export type ConnectionStatus =
   | "disconnected"
   | "error";
 
+export type DocumentRole = "owner" | "editor" | "viewer";
+
+export type OnlineUser = {
+  userId: string;
+  username: string;
+};
+
+export type CollaboratorDetail = {
+  userId: string;
+  username: string;
+  role: "editor" | "viewer";
+};
+
+export type DocumentSummary = {
+  _id: string;
+  title: string;
+  ownerId: string;
+  ownerUsername: string;
+  myRole: DocumentRole;
+  collaborators: string[];
+  collaboratorDetails: CollaboratorDetail[];
+  version: number;
+  shapesCount: number;
+  canvas?: CanvasDocument;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type CursorPosition = {
   userId: string;
+  username: string;
   x: number;
   y: number;
   lastUpdated: number;
@@ -148,6 +177,7 @@ export type CursorMessage = {
   type: "cursor.moved";
   payload: {
     userId: string;
+    username?: string;
     x: number;
     y: number;
   };
@@ -158,12 +188,14 @@ export type PresenceMessage =
       type: "user.joined";
       payload: {
         userId: string;
+        username?: string;
       };
     }
   | {
       type: "user.left";
       payload: {
         userId: string;
+        username?: string;
       };
     };
 
@@ -172,9 +204,11 @@ export type ServerMessage =
       type: "room.joined";
       payload: {
         documentId: string;
+        title?: string;
+        myRole?: DocumentRole;
         version?: number;
         canvas: CanvasDocument;
-        onlineUsers: string[];
+        onlineUsers: OnlineUser[];
       };
     }
   | {
@@ -183,6 +217,27 @@ export type ServerMessage =
         documentId: string;
         version: number;
         canvas: CanvasDocument;
+      };
+    }
+  | {
+      type: "document.renamed";
+      payload: {
+        documentId: string;
+        title: string;
+      };
+    }
+  | {
+      type: "role.updated";
+      payload: {
+        documentId: string;
+        role: DocumentRole;
+      };
+    }
+  | {
+      type: "access.revoked";
+      payload: {
+        documentId: string;
+        message: string;
       };
     }
   | CursorMessage

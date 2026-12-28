@@ -1,10 +1,12 @@
+import type { OnlineUser } from "../types";
 import { getUserColor } from "../utils/colors";
 
 type OnlineUsersProps = {
-  users: string[];
+  users: OnlineUser[];
+  currentUserId: string;
 };
 
-export default function OnlineUsers({ users }: OnlineUsersProps) {
+export default function OnlineUsers({ users, currentUserId }: OnlineUsersProps) {
   return (
     <aside className="online-users" aria-label="Online users">
       <h3>Online ({users.length})</h3>
@@ -13,10 +15,12 @@ export default function OnlineUsers({ users }: OnlineUsersProps) {
         <p className="online-empty">No users online</p>
       ) : (
         <ul>
-          {users.map((userId) => {
-            const color = getUserColor(userId);
+          {users.map((user) => {
+            const label = user.username || user.userId;
+            const color = getUserColor(label);
+            const isMe = user.userId === currentUserId;
             return (
-              <li key={userId}>
+              <li key={user.userId}>
                 <span
                   className="online-indicator"
                   style={{
@@ -24,7 +28,10 @@ export default function OnlineUsers({ users }: OnlineUsersProps) {
                     boxShadow: `0 0 6px ${color}99`,
                   }}
                 />
-                <span>{userId}</span>
+                <span>
+                  @{label}
+                  {isMe ? " (you)" : ""}
+                </span>
               </li>
             );
           })}

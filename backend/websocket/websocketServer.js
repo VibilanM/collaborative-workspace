@@ -5,13 +5,38 @@ import { logSyncEvent } from "../utils/syncLogger.js";
 import { verifyAuthToken } from "../utils/authToken.js";
 import { metrics } from "../utils/metrics.js";
 
-import Document from "../models/document.model.js";
+import Document, { getDocumentRole } from "../models/document.model.js";
 
 const rooms = new Map();
 const roomLoads = new Map();
 
 function getOnlineUsers(room) {
-    return [...room.connectionsByUser.keys()];
+    return [...room.connectionsByUser.keys()].map((id) => ({
+        userId: id,
+        username: room.usernamesByUser.get(id) || id
+    }));
+}
+
+function getUserRole(room, userId) {
+    if (!room || !userId) return null;
+    if (room.ownerId === userId) return "owner";
+    if (!room.collaborators.has(userId)) return null;
+    return room.rolesByUser.get(userId) === "viewer" ? "viewer" : "editor";
+}
+
+function extractRolesMap(document) {
+    const map = new Map();
+    const raw = document.collaboratorRoles;
+    if (raw instanceof Map) {
+        for (const [k, v] of raw.entries()) {
+            map.set(k, v === "viewer" ? "viewer" : "editor");
+        }
+    } else if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw)) {
+            map.set(k, v === "viewer" ? "viewer" : "editor");
+        }
+    }
+    return map;
 }
 
 function addConnectionToRoom(room, ws) {
@@ -26,6 +51,7 @@ function addConnectionToRoom(room, ws) {
         room.connectionsByUser.set(userId, userConnections);
     }
 
+    room.usernamesByUser.set(userId, ws.username || userId);
     userConnections.add(ws);
     room.clients.add(ws);
     ws.room = room;
@@ -47,13 +73,14 @@ async function getRoom(documentId, userId) {
             return existing;
         }
 
-        const isCollaborator = await Document.exists({
+        const doc = await Document.findOne({
             _id: documentId,
             collaborators: userId
-        });
+        }).select("collaborators collaboratorRoles");
 
-        if (isCollaborator) {
+        if (doc) {
             existing.collaborators.add(userId);
+            existing.rolesByUser.set(userId, getDocumentRole(doc, userId) || "editor");
             return existing;
         }
 
@@ -86,6 +113,7 @@ async function getRoom(documentId, userId) {
             }
             if ((document.collaborators || []).includes(userId)) {
                 existing.collaborators.add(userId);
+                existing.rolesByUser.set(userId, getDocumentRole(document, userId) || "editor");
                 return existing;
             }
             return null;
@@ -93,11 +121,14 @@ async function getRoom(documentId, userId) {
 
         const room = {
             documentId,
+            title: document.title,
             ownerId: document.ownerId,
             version: document.version ?? 0,
             collaborators: new Set(document.collaborators || []),
+            rolesByUser: extractRolesMap(document),
             clients: new Set(),
             connectionsByUser: new Map(),
+            usernamesByUser: new Map(),
             shapes: new Map(
                 (document.canvas?.shapes || []).map(
                     shape => [shape.id, shape]
@@ -144,11 +175,13 @@ function leaveRoom(ws) {
 
         if (userConnections.size === 0) {
             room.connectionsByUser.delete(userId);
+            room.usernamesByUser.delete(userId);
 
             broadcastToRoom(room, {
                 type: "user.left",
                 payload: {
-                    userId
+                    userId,
+                    username: ws.username || userId
                 }
             });
         }
@@ -512,6 +545,61 @@ async function processOperation(room, ws, message) {
     return task;
 }
 
+export function syncRoomTitle(documentId, title) {
+    const room = rooms.get(documentId);
+    if (!room) return;
+    room.title = title;
+    broadcastToRoom(room, {
+        type: "document.renamed",
+        payload: {
+            documentId,
+            title
+        }
+    });
+}
+
+export function syncRoomCollaborator(documentId, targetUserId, role) {
+    const room = rooms.get(documentId);
+    if (!room) return;
+
+    if (role === null) {
+        room.collaborators.delete(targetUserId);
+        room.rolesByUser.delete(targetUserId);
+
+        const userSockets = room.connectionsByUser.get(targetUserId);
+        if (userSockets) {
+            for (const client of [...userSockets]) {
+                sendMessage(client, {
+                    type: "access.revoked",
+                    payload: {
+                        documentId,
+                        message: "Your access to this document was removed by the owner."
+                    }
+                });
+                leaveRoom(client);
+                client.close(4003, "Access revoked");
+            }
+        }
+        return;
+    }
+
+    room.collaborators.add(targetUserId);
+    room.rolesByUser.set(targetUserId, role === "viewer" ? "viewer" : "editor");
+
+    const userSockets = room.connectionsByUser.get(targetUserId);
+    if (userSockets) {
+        for (const client of userSockets) {
+            sendMessage(client, {
+                type: "role.updated",
+                payload: {
+                    documentId,
+                    role: role === "viewer" ? "viewer" : "editor"
+                }
+            });
+        }
+    }
+}
+
 export function handleRemoteDocumentEvent(event) {
     if (!event || event.instanceId === SERVER_INSTANCE_ID) {
         return;
@@ -519,6 +607,21 @@ export function handleRemoteDocumentEvent(event) {
 
     const room = rooms.get(event.documentId);
     if (!room || room.clients.size === 0) {
+        return;
+    }
+
+    if (event.type === "document.renamed" && typeof event.payload?.title === "string") {
+        syncRoomTitle(event.documentId, event.payload.title);
+        return;
+    }
+
+    if (event.type === "collaborator.updated" && event.payload?.userId) {
+        syncRoomCollaborator(event.documentId, event.payload.userId, event.payload.role);
+        return;
+    }
+
+    if (event.type === "collaborator.removed" && event.payload?.userId) {
+        syncRoomCollaborator(event.documentId, event.payload.userId, null);
         return;
     }
 
@@ -709,6 +812,8 @@ export function initializeWebSocket(server) {
                             type: "room.joined",
                             payload: {
                                 documentId: room.documentId,
+                                title: room.title,
+                                myRole: getUserRole(room, ws.userId) || "editor",
                                 version: room.version,
                                 canvas: {
                                     version: 1,
@@ -731,6 +836,8 @@ export function initializeWebSocket(server) {
                         type: "room.joined",
                         payload: {
                             documentId: room.documentId,
+                            title: room.title,
+                            myRole: getUserRole(room, ws.userId) || "editor",
                             version: room.version,
                             canvas: {
                                 version: 1,
@@ -746,7 +853,8 @@ export function initializeWebSocket(server) {
                             {
                                 type: "user.joined",
                                 payload: {
-                                    userId: ws.userId
+                                    userId: ws.userId,
+                                    username: ws.username || ws.userId
                                 }
                             },
                             ws
@@ -767,6 +875,10 @@ export function initializeWebSocket(server) {
                 ) {
                     if (!ws.room) {
                         throw new Error("Join a room first");
+                    }
+
+                    if (getUserRole(ws.room, ws.userId) === "viewer") {
+                        throw new Error("View-only access: viewers cannot modify this document");
                     }
 
                     if (!validateOperation(message)) {
@@ -810,6 +922,7 @@ export function initializeWebSocket(server) {
                             type: "cursor.moved",
                             payload: {
                                 userId: ws.userId,
+                                username: ws.username || ws.userId,
                                 x,
                                 y
                             }
@@ -822,6 +935,7 @@ export function initializeWebSocket(server) {
                         type: "cursor.moved",
                         payload: {
                             userId: ws.userId,
+                            username: ws.username || ws.userId,
                             x,
                             y
                         }

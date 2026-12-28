@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import Document from "../models/document.model.js";
+import Document, { getDocumentRole } from "../models/document.model.js";
 import { publishDocumentUpdate } from "../config/redis.js";
 
 export async function saveCanvas(req, res) {
@@ -8,6 +8,26 @@ export async function saveCanvas(req, res) {
     if (!mongoose.isValidObjectId(id)) {
         return res.status(400).json({
             error: "Invalid document ID"
+        });
+    }
+
+    const existing = await Document.findOne({
+        _id: id,
+        $or: [
+            { ownerId: req.user.id },
+            { collaborators: req.user.id }
+        ]
+    });
+
+    if (!existing) {
+        return res.status(404).json({
+            error: "Document not found"
+        });
+    }
+
+    if (getDocumentRole(existing, req.user.id) === "viewer") {
+        return res.status(403).json({
+            error: "Viewers cannot modify this document"
         });
     }
 

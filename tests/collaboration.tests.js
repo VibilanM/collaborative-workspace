@@ -260,3 +260,114 @@ test("handles duplicate operations, reconnect catch-up, 3-client concurrency, an
     wsB.close(1000);
     wsC2.close(1000);
 });
+
+
+test("enforces owner, editor, and viewer permissions and includes usernames in presence/cursors", async () => {
+    const alice = await signup("alice");
+    const bob = await signup("bob");
+    const carol = await signup("carol");
+
+    const docRes = await request(app)
+        .post("/documents")
+        .set("Authorization", `Bearer ${alice.token}`)
+        .send({ title: "RBAC Board" });
+    const docId = docRes.body._id;
+    assert.equal(docRes.body.myRole, "owner");
+
+    // Invite bob as editor and carol as viewer
+    await request(app)
+        .post(`/documents/${docId}/collaborators`)
+        .set("Authorization", `Bearer ${alice.token}`)
+        .send({ username: "bob", role: "editor" })
+        .expect(200);
+
+    await request(app)
+        .post(`/documents/${docId}/collaborators`)
+        .set("Authorization", `Bearer ${alice.token}`)
+        .send({ username: "carol", role: "viewer" })
+        .expect(200);
+
+    // Editor & Viewer cannot rename or delete (403)
+    await request(app)
+        .patch(`/documents/${docId}`)
+        .set("Authorization", `Bearer ${bob.token}`)
+        .send({ title: "Hijack" })
+        .expect(403);
+
+    await request(app)
+        .delete(`/documents/${docId}`)
+        .set("Authorization", `Bearer ${carol.token}`)
+        .expect(403);
+
+    // Viewer cannot PATCH canvas (403)
+    await request(app)
+        .patch(`/documents/${docId}/canvas`)
+        .set("Authorization", `Bearer ${carol.token}`)
+        .send({ version: 1, shapes: [] })
+        .expect(403);
+
+    const [wsA, wsB, wsC] = await Promise.all([
+        connectWs(alice.token),
+        connectWs(bob.token),
+        connectWs(carol.token)
+    ]);
+
+    wsA.send(JSON.stringify({ type: "room.join", payload: { documentId: docId } }));
+    const joinA = await wsA.nextMsg();
+    assert.equal(joinA.payload.myRole, "owner");
+    assert.equal(joinA.payload.onlineUsers[0].username, "alice");
+
+    wsB.send(JSON.stringify({ type: "room.join", payload: { documentId: docId } }));
+    const joinB = await wsB.nextMsg();
+    assert.equal(joinB.payload.myRole, "editor");
+    const bobJoinedOnA = await wsA.nextMsg();
+    assert.equal(bobJoinedOnA.payload.username, "bob");
+
+    wsC.send(JSON.stringify({ type: "room.join", payload: { documentId: docId } }));
+    const joinC = await wsC.nextMsg();
+    assert.equal(joinC.payload.myRole, "viewer");
+    await wsA.nextMsg(); // user.joined carol
+    await wsB.nextMsg(); // user.joined carol
+
+    // Cursor move includes username
+    wsB.send(JSON.stringify({ type: "cursor.move", payload: { x: 100, y: 200 } }));
+    const cursorOnA = await wsA.nextMsg();
+    assert.equal(cursorOnA.type, "cursor.moved");
+    assert.equal(cursorOnA.payload.username, "bob");
+    await wsC.nextMsg();
+
+    // Viewer cannot draw over WebSocket
+    wsC.send(JSON.stringify({
+        type: "element.created",
+        operationId: "viewer-try",
+        baseVersion: 0,
+        payload: { element: { id: "v1", type: "rectangle", x: 0, y: 0, width: 20, height: 20 } }
+    }));
+    const viewerErr = await wsC.nextMsg();
+    assert.equal(viewerErr.type, "error");
+    assert.match(viewerErr.payload.message, /viewer/i);
+
+    // Owner downgrades bob to viewer live -> bob receives role.updated and can no longer draw
+    await request(app)
+        .patch(`/documents/${docId}/collaborators/${bob.user.id}`)
+        .set("Authorization", `Bearer ${alice.token}`)
+        .send({ role: "viewer" })
+        .expect(200);
+
+    const roleMsg = await wsB.nextMsg();
+    assert.equal(roleMsg.type, "role.updated");
+    assert.equal(roleMsg.payload.role, "viewer");
+
+    wsB.send(JSON.stringify({
+        type: "element.created",
+        operationId: "bob-downgraded",
+        baseVersion: 0,
+        payload: { element: { id: "b1", type: "rectangle", x: 0, y: 0, width: 20, height: 20 } }
+    }));
+    const downgradedErr = await wsB.nextMsg();
+    assert.equal(downgradedErr.type, "error");
+
+    wsA.close(1000);
+    wsB.close(1000);
+    wsC.close(1000);
+});

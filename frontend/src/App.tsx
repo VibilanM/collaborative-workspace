@@ -11,6 +11,9 @@ import type {
   ServerMessage,
   ConnectionStatus,
   CursorPosition,
+  DocumentRole,
+  DocumentSummary,
+  OnlineUser,
 } from "./types";
 import {
   createId,
@@ -27,9 +30,8 @@ import {
 import { renderCanvas } from "./utils/renderer";
 import {
   ApiError,
-  listDocuments,
-  createDocument,
   fetchDocument,
+  renameDocument,
 } from "./api/documents";
 import {
   getAuthToken,
@@ -39,28 +41,16 @@ import {
 } from "./api/auth";
 import { createSocket } from "./api/websocket";
 import AuthOverlay from "./components/AuthOverlay";
+import HomePage from "./components/HomePage";
+import ShareModal from "./components/ShareModal";
 import { Toolbar } from "./components/Toolbar";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { BottomControls } from "./components/BottomControls";
-import { JsonTab } from "./components/JsonTab";
 import OnlineUsers from "./components/OnlineUsers";
 import RemoteCursors from "./components/RemoteCursors";
 import "./App.css";
 
 export default function App() {
-  // Determine DEV or PROD mode (reads from backend .env via Vite define, or frontend env, or URL ?mode=...)
-  const backendEnvMode = (import.meta.env.VITE_BACKEND_MODE || "").toUpperCase();
-  const frontendEnvMode = (import.meta.env.VITE_APP_MODE || "").toUpperCase();
-  const [previewMode, setPreviewMode] = useState<"DEV" | "PROD">(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const qMode = urlParams.get("mode")?.toUpperCase();
-    if (qMode === "PROD" || qMode === "DEV") return qMode;
-    if (backendEnvMode === "PROD" || frontendEnvMode === "PROD") return "PROD";
-    return "DEV";
-  });
-
-  const isDevMode = previewMode === "DEV";
-
   const [authToken, setAuthToken] = useState<string | null>(() =>
     getAuthToken()
   );
@@ -71,7 +61,10 @@ export default function App() {
     new URLSearchParams(window.location.search).get("documentId")
   );
 
+  const [activeDocument, setActiveDocument] = useState<DocumentSummary | null>(null);
   const [documentTitle, setDocumentTitle] = useState("");
+  const [myRole, setMyRole] = useState<DocumentRole>("editor");
+  const [shareOpen, setShareOpen] = useState(false);
   const [wsMessage, setWsMessage] = useState("");
 
   const socketRef = useRef<WebSocket | null>(null);
@@ -92,11 +85,12 @@ export default function App() {
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [connectTrigger, setConnectTrigger] = useState(0);
   const [roomJoined, setRoomJoined] = useState(false);
-  const [onlineUsers, setOnlineUsers] = useState<string[]>([]);
+  const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [remoteCursors, setRemoteCursors] = useState<
     Record<string, CursorPosition>
   >({});
   const isConnected = connectionStatus === "connected" && roomJoined;
+  const canEdit = isConnected && myRole !== "viewer";
 
   // Whiteboard Canvas State
   const [shapes, setShapes] = useState<Shape[]>([]);
@@ -129,29 +123,6 @@ export default function App() {
     opacity: 100,
     fontSize: 22,
   });
-
-  // DEV Mode JSON tab state
-  const [realTimeSync, setRealTimeSync] = useState(true);
-  const [manualJsonText, setManualJsonText] = useState("");
-  const [manualStatusMessage, setManualStatusMessage] = useState("");
-
-  const liveJson = JSON.stringify(
-    {
-      version: 1,
-      shapes,
-      appState: {
-        viewBackgroundColor: canvasBg,
-        grid: false,
-      },
-    },
-    null,
-    2
-  );
-
-  const jsonText = realTimeSync ? liveJson : manualJsonText;
-  const statusMessage = realTimeSync
-    ? `Real-time synced (${shapes.length} ${shapes.length === 1 ? "shape" : "shapes"})`
-    : manualStatusMessage;
 
   // In-line text editing
   const [editingText, setEditingText] = useState<{
@@ -247,7 +218,7 @@ export default function App() {
   const canRedo = historyIndex < history.length - 1;
 
   const handleUndo = useCallback(() => {
-    if (canUndo && isConnected) {
+    if (canUndo && canEdit) {
       const targetIndex = historyIndex - 1;
       const targetShapes = history[targetIndex];
       syncShapesDiff(shapesRef.current, targetShapes);
@@ -255,10 +226,10 @@ export default function App() {
       setShapes(targetShapes);
       setSelectedId(null);
     }
-  }, [canUndo, isConnected, historyIndex, history, syncShapesDiff]);
+  }, [canUndo, canEdit, historyIndex, history, syncShapesDiff]);
 
   const handleRedo = useCallback(() => {
-    if (canRedo && isConnected) {
+    if (canRedo && canEdit) {
       const targetIndex = historyIndex + 1;
       const targetShapes = history[targetIndex];
       syncShapesDiff(shapesRef.current, targetShapes);
@@ -266,7 +237,7 @@ export default function App() {
       setShapes(targetShapes);
       setSelectedId(null);
     }
-  }, [canRedo, isConnected, historyIndex, history, syncShapesDiff]);
+  }, [canRedo, canEdit, historyIndex, history, syncShapesDiff]);
 
   // Convert viewport screen coordinates to canvas space coordinates
   const screenToCanvas = useCallback(
@@ -323,7 +294,7 @@ export default function App() {
     handleResize();
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [triggerRender]);
+  }, [triggerRender, documentId]);
 
   useEffect(() => {
     triggerRender();
@@ -378,12 +349,60 @@ export default function App() {
     }
   }, []);
 
+  const handleOpenDocument = useCallback((nextDocId: string) => {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set("documentId", nextDocId);
+    window.history.replaceState(null, "", nextUrl.toString());
+
+    setActiveDocument(null);
+    setDocumentTitle("");
+    setMyRole("editor");
+    setShareOpen(false);
+    setShapes([]);
+    setSelectedId(null);
+    setOnlineUsers([]);
+    setRemoteCursors({});
+    setRoomJoined(false);
+    setReconnectAttempt(0);
+    setConnectionStatus("connecting");
+    setWsMessage("");
+    setDocumentId(nextDocId);
+  }, []);
+
+  const handleBackHome = useCallback(() => {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete("documentId");
+    window.history.replaceState(null, "", nextUrl.toString());
+
+    socketRef.current?.close(1000, "Returned home");
+    socketRef.current = null;
+    setDocumentId(null);
+    setActiveDocument(null);
+    setDocumentTitle("");
+    setShareOpen(false);
+    setShapes([]);
+    setSelectedId(null);
+    setOnlineUsers([]);
+    setRemoteCursors({});
+    setRoomJoined(false);
+    setWsMessage("");
+  }, []);
+
   // 5. Handle incoming WebSocket messages
   const handleServerMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
       case "room.joined": {
         const loadedShapes = normalizeShapes(message.payload.canvas.shapes ?? []);
         docVersionRef.current = message.payload.version ?? 0;
+        if (message.payload.title) {
+          setDocumentTitle(message.payload.title);
+        }
+        if (message.payload.myRole) {
+          setMyRole(message.payload.myRole);
+          if (message.payload.myRole === "viewer") {
+            setTool("hand");
+          }
+        }
         setShapes(loadedShapes);
         setOnlineUsers(message.payload.onlineUsers ?? []);
         setRemoteCursors({});
@@ -409,19 +428,54 @@ export default function App() {
         return;
       }
 
+      case "document.renamed": {
+        setDocumentTitle(message.payload.title);
+        setActiveDocument((prev) =>
+          prev && prev._id === message.payload.documentId
+            ? { ...prev, title: message.payload.title }
+            : prev
+        );
+        return;
+      }
+
+      case "role.updated": {
+        setMyRole(message.payload.role);
+        if (message.payload.role === "viewer") {
+          setTool("hand");
+          setSelectedId(null);
+          setEditingText(null);
+        }
+        setActiveDocument((prev) =>
+          prev && prev._id === message.payload.documentId
+            ? { ...prev, myRole: message.payload.role }
+            : prev
+        );
+        return;
+      }
+
+      case "access.revoked": {
+        alert(message.payload.message || "Your access to this document was removed.");
+        handleBackHome();
+        return;
+      }
+
       case "user.joined": {
+        const joinedUser: OnlineUser = {
+          userId: message.payload.userId,
+          username: message.payload.username || message.payload.userId,
+        };
         setOnlineUsers((currentUsers) => {
-          if (currentUsers.includes(message.payload.userId)) {
+          if (currentUsers.some((u) => u.userId === joinedUser.userId)) {
             return currentUsers;
           }
-          return [...currentUsers, message.payload.userId];
+          return [...currentUsers, joinedUser];
         });
         return;
       }
 
       case "user.left": {
         setOnlineUsers((currentUsers) =>
-          currentUsers.filter((userId) => userId !== message.payload.userId)
+          currentUsers.filter((u) => u.userId !== message.payload.userId)
         );
         setRemoteCursors((prev) => {
           if (!(message.payload.userId in prev)) return prev;
@@ -433,11 +487,12 @@ export default function App() {
       }
 
       case "cursor.moved": {
-        const { userId, x, y } = message.payload;
+        const { userId, username, x, y } = message.payload;
         setRemoteCursors((prev) => ({
           ...prev,
           [userId]: {
             userId,
+            username: username || userId,
             x,
             y,
             lastUpdated: Date.now(),
@@ -562,16 +617,22 @@ export default function App() {
         return;
       }
     }
-  }, [recoverFromSnapshot]);
+  }, [recoverFromSnapshot, handleBackHome]);
 
   const handleLogout = useCallback(() => {
     clearAuthSession();
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete("documentId");
+    window.history.replaceState(null, "", nextUrl.toString());
+
     socketRef.current?.close();
     socketRef.current = null;
     setAuthToken(null);
     setAuthUser(null);
     setDocumentId(null);
+    setActiveDocument(null);
     setDocumentTitle("");
+    setShareOpen(false);
     setShapes([]);
     setSelectedId(null);
     setOnlineUsers([]);
@@ -579,73 +640,6 @@ export default function App() {
     setRoomJoined(false);
     setWsMessage("");
   }, []);
-
-  // Resolve a document ID when none is present in the URL
-  useEffect(() => {
-    if (!authToken || documentId) return;
-
-    let isEffectActive = true;
-    let attempt = 0;
-    let timer: number | null = null;
-
-    async function resolveDocument() {
-      if (!isEffectActive) return;
-
-      try {
-        const existingDocs = await listDocuments();
-        if (!isEffectActive) return;
-
-        let targetDoc;
-        if (Array.isArray(existingDocs) && existingDocs.length > 0) {
-          targetDoc = existingDocs[0];
-        } else {
-          targetDoc = await createDocument("Untitled Whiteboard");
-        }
-
-        if (!isEffectActive) return;
-
-        const targetId = targetDoc._id as string;
-        const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set("documentId", targetId);
-        window.history.replaceState(null, "", nextUrl.toString());
-
-        setDocumentTitle(targetDoc.title || "Untitled Whiteboard");
-        setDocumentId(targetId);
-      } catch (error) {
-        if (!isEffectActive) return;
-
-        if (error instanceof ApiError && error.status === 401) {
-          handleLogout();
-          return;
-        }
-
-        if (error instanceof ApiError && error.status === 404) {
-          setConnectionStatus("error");
-          setWsMessage("Could not access user documents.");
-          return;
-        }
-
-        attempt += 1;
-        setReconnectAttempt(attempt);
-        setConnectionStatus("reconnecting");
-        setWsMessage("Backend unavailable. Retrying...");
-
-        const delay = Math.min(1000 * 2 ** (attempt - 1), 30_000) + Math.random() * 500;
-        timer = window.setTimeout(() => {
-          void resolveDocument();
-        }, delay);
-      }
-    }
-
-    void resolveDocument();
-
-    return () => {
-      isEffectActive = false;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-      }
-    };
-  }, [documentId, authToken, connectTrigger, handleLogout]);
 
   // Reconnect with exponential backoff + resync latest persisted document state + rejoin room
   useEffect(() => {
@@ -669,7 +663,12 @@ export default function App() {
         const latestDoc = await fetchDocument(activeDocId);
         if (!isEffectActive) return;
 
+        setActiveDocument(latestDoc);
         setDocumentTitle(latestDoc.title || "Untitled Whiteboard");
+        setMyRole(latestDoc.myRole ?? "editor");
+        if (latestDoc.myRole === "viewer") {
+          setTool("hand");
+        }
         docVersionRef.current = latestDoc.version ?? 0;
         const persistedShapes = normalizeShapes(latestDoc.canvas?.shapes ?? []);
         setShapes(persistedShapes);
@@ -859,7 +858,7 @@ export default function App() {
   const handleSaveText = useCallback(
     (textValue: string) => {
       if (!editingText) return;
-      if (!isConnected) {
+      if (!canEdit) {
         setEditingText(null);
         return;
       }
@@ -924,7 +923,7 @@ export default function App() {
         setTool("select");
       }
     },
-    [editingText, isConnected, currentStyles, pushHistory, isLocked, sendOperation]
+    [editingText, canEdit, currentStyles, pushHistory, isLocked, sendOperation]
   );
 
   // Auto-focus and auto-resize textarea when text editing starts
@@ -973,8 +972,8 @@ export default function App() {
       return;
     }
 
-    // Disable editing while WebSocket is disconnected
-    if (!isConnected) {
+    // Disable editing while WebSocket is disconnected or in view-only mode
+    if (!canEdit) {
       return;
     }
 
@@ -1103,7 +1102,7 @@ export default function App() {
 
     // Eraser dragging
     if (tool === "eraser" && e.buttons === 1) {
-      if (!isConnected) return;
+      if (!canEdit) return;
       const hitShape = [...shapesRef.current].reverse().find((s) => isPointInShape(x, y, s, 14));
       if (hitShape) {
         const nextShapes = shapesRef.current.filter((s) => s.id !== hitShape.id);
@@ -1343,7 +1342,7 @@ export default function App() {
 
   // Double Click on canvas to edit text shape
   function handleDoubleClick(e: React.MouseEvent<HTMLCanvasElement>) {
-    if (!isConnected) return;
+    if (!canEdit) return;
     const { x, y } = screenToCanvas(e.clientX, e.clientY);
     emitThrottledCursor(x, y);
     const hitShape = [...shapes].reverse().find((s) => isPointInShape(x, y, s));
@@ -1370,6 +1369,7 @@ export default function App() {
     handleSendToBack: () => {},
     handleStartEditText: () => {},
     selectedId,
+    canEdit,
     setTool,
   });
 
@@ -1385,6 +1385,11 @@ export default function App() {
       }
 
       const actions = keyboardRef.current;
+
+      if (!actions.canEdit) {
+        if (e.key.toLowerCase() === "h") actions.setTool("hand");
+        return;
+      }
 
       // Enter to edit selected text shape
       if (e.key === "Enter" && actions.selectedId) {
@@ -1494,7 +1499,7 @@ export default function App() {
   function handleUpdateStyle(updates: Partial<Shape>) {
     setCurrentStyles((prev) => ({ ...prev, ...updates }));
 
-    if (selectedId && isConnected) {
+    if (selectedId && canEdit) {
       let updatedShape: Shape | null = null;
       const nextShapes = shapesRef.current.map((s) => {
         if (s.id === selectedId) {
@@ -1515,7 +1520,7 @@ export default function App() {
   }
 
   const handleDuplicate = useCallback(() => {
-    if (!selectedId || !isConnected) return;
+    if (!selectedId || !canEdit) return;
     const target = shapesRef.current.find((s) => s.id === selectedId);
     if (!target) return;
 
@@ -1532,10 +1537,10 @@ export default function App() {
       type: "element.created",
       payload: { element: newShape },
     });
-  }, [selectedId, isConnected, pushHistory, sendOperation]);
+  }, [selectedId, canEdit, pushHistory, sendOperation]);
 
   const handleDeleteSelected = useCallback(() => {
-    if (!selectedId || !isConnected) return;
+    if (!selectedId || !canEdit) return;
     sendOperation({
       type: "element.deleted",
       payload: { elementId: selectedId },
@@ -1544,7 +1549,7 @@ export default function App() {
     setShapes(nextShapes);
     setSelectedId(null);
     pushHistory(nextShapes);
-  }, [selectedId, isConnected, pushHistory, sendOperation]);
+  }, [selectedId, canEdit, pushHistory, sendOperation]);
 
   const handleBringToFront = useCallback(() => {
     if (!selectedId) return;
@@ -1591,6 +1596,7 @@ export default function App() {
       handleSendToBack,
       handleStartEditText,
       selectedId,
+      canEdit,
       setTool,
     };
   }, [
@@ -1602,10 +1608,11 @@ export default function App() {
     handleSendToBack,
     handleStartEditText,
     selectedId,
+    canEdit,
   ]);
 
   function handleClearCanvas() {
-    if (!isConnected) return;
+    if (!canEdit) return;
     for (const shape of shapesRef.current) {
       sendOperation({
         type: "element.deleted",
@@ -1635,12 +1642,11 @@ export default function App() {
     link.download = "whiteboard.json";
     link.click();
     URL.revokeObjectURL(url);
-    setManualStatusMessage("whiteboard.json downloaded successfully.");
   }
 
   // Import JSON
   async function handleImportJson(file: File) {
-    if (!isConnected) return;
+    if (!canEdit) return;
     try {
       const text = await file.text();
       const parsed: unknown = JSON.parse(text);
@@ -1655,7 +1661,6 @@ export default function App() {
       if (parsed.appState?.viewBackgroundColor) {
         setCanvasBg(parsed.appState.viewBackgroundColor);
       }
-      setManualStatusMessage("Whiteboard loaded successfully.");
     } catch (err) {
       alert(err instanceof Error ? err.message : "Failed to load JSON file");
     }
@@ -1672,32 +1677,34 @@ export default function App() {
     link.click();
   }
 
-  // Apply JSON from Editor (DEV mode)
-  function handleApplyJsonFromEditor() {
-    if (!isConnected) return;
+  async function handleRenameCurrentDocument(nextTitle: string) {
+    if (!documentId) return;
     try {
-      const parsed: unknown = JSON.parse(jsonText);
-      if (!isValidDocument(parsed)) {
-        throw new Error("Invalid whiteboard format: check version & shapes.");
-      }
-      const normalized = normalizeShapes(parsed.shapes);
-      syncShapesDiff(shapesRef.current, normalized);
-      setShapes(normalized);
-      setSelectedId(null);
-      pushHistory(normalized);
-      setManualStatusMessage("Applied JSON to whiteboard successfully.");
+      const updated = await renameDocument(documentId, nextTitle);
+      setActiveDocument(updated);
+      setDocumentTitle(updated.title);
     } catch (err) {
-      setManualStatusMessage(
-        err instanceof Error ? `Error: ${err.message}` : "Invalid JSON."
-      );
+      alert(err instanceof Error ? err.message : "Failed to rename document");
     }
   }
 
+  if (!authToken || !authUser) {
+    return <AuthOverlay onAuthenticated={handleAuthenticated} />;
+  }
 
+  if (!documentId) {
+    return (
+      <HomePage
+        user={authUser}
+        onOpenDocument={handleOpenDocument}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   return (
     <div
-      className={`excalidraw-container ${isDevMode ? "mode-dev" : "mode-prod"}`}
+      className="excalidraw-container"
       ref={containerRef}
     >
       {/* Top Island Toolbar */}
@@ -1710,21 +1717,18 @@ export default function App() {
         onExportImage={handleExportImage}
         onExportJson={handleDownloadJson}
         onImportJson={handleImportJson}
-        isDevMode={isDevMode}
-        onToggleDevPreview={() =>
-          setPreviewMode((prev) => (prev === "DEV" ? "PROD" : "DEV"))
-        }
         documentTitle={documentTitle}
+        myRole={myRole}
+        collaboratorCount={activeDocument?.collaboratorDetails.length ?? 0}
         connectionStatus={connectionStatus}
         reconnectAttempt={reconnectAttempt}
         wsMessage={wsMessage}
-        currentUsername={authUser?.username ?? "guest"}
+        currentUsername={authUser.username}
+        onBackHome={handleBackHome}
+        onRenameDocument={handleRenameCurrentDocument}
+        onOpenShare={() => setShareOpen(true)}
         onLogout={handleLogout}
       />
-
-      {(!authToken || !authUser) && (
-        <AuthOverlay onAuthenticated={handleAuthenticated} />
-      )}
 
       {(!isConnected || wsMessage) && (
         <div className="offline-banner">
@@ -1735,6 +1739,7 @@ export default function App() {
             connectionStatus === "disconnected" ||
             connectionStatus === "error") && (
             <button
+              type="button"
               className="offline-retry-btn"
               onClick={handleManualRetry}
             >
@@ -1744,19 +1749,21 @@ export default function App() {
         </div>
       )}
 
-      {/* Left Properties Panel (when a shape or active styling tool is selected) */}
-      <PropertiesPanel
-        selectedShape={selectedShape}
-        currentStyles={currentStyles}
-        onUpdateStyle={handleUpdateStyle}
-        onDuplicate={handleDuplicate}
-        onDelete={handleDeleteSelected}
-        onBringToFront={handleBringToFront}
-        onSendToBack={handleSendToBack}
-      />
+      {/* Left Properties Panel (hidden for viewers) */}
+      {myRole !== "viewer" && (
+        <PropertiesPanel
+          selectedShape={selectedShape}
+          currentStyles={currentStyles}
+          onUpdateStyle={handleUpdateStyle}
+          onDuplicate={handleDuplicate}
+          onDelete={handleDeleteSelected}
+          onBringToFront={handleBringToFront}
+          onSendToBack={handleSendToBack}
+        />
+      )}
 
       {/* Top Right Online Users Presence Panel */}
-      <OnlineUsers users={onlineUsers} />
+      <OnlineUsers users={onlineUsers} currentUserId={authUser.id} />
 
       {/* Bottom Left Navigation Controls */}
       <BottomControls
@@ -1767,8 +1774,8 @@ export default function App() {
           setZoom(1);
           setPan({ x: 0, y: 0 });
         }}
-        canUndo={canUndo}
-        canRedo={canRedo}
+        canUndo={canEdit && canUndo}
+        canRedo={canEdit && canRedo}
         onUndo={handleUndo}
         onRedo={handleRedo}
       />
@@ -1861,20 +1868,15 @@ export default function App() {
         </div>
       )}
 
-      {/* DEV MODE: Bottom Real-Time JSON Tab (Only rendered in DEV mode!) */}
-      {isDevMode && (
-        <JsonTab
-          jsonText={jsonText}
-          onChangeJsonText={(text) => {
-            setRealTimeSync(false);
-            setManualJsonText(text);
+      {/* Share / Collaborators Modal */}
+      {shareOpen && activeDocument && (
+        <ShareModal
+          document={activeDocument}
+          onClose={() => setShareOpen(false)}
+          onDocumentUpdated={(updated) => {
+            setActiveDocument(updated);
+            setDocumentTitle(updated.title);
           }}
-          onApplyJson={handleApplyJsonFromEditor}
-          onDownloadJson={handleDownloadJson}
-          realTimeSync={realTimeSync}
-          onToggleRealTimeSync={() => setRealTimeSync((prev) => !prev)}
-          shapesCount={shapes.length}
-          statusMessage={statusMessage}
         />
       )}
     </div>

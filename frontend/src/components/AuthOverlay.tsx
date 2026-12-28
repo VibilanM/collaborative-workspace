@@ -31,99 +31,63 @@ export default function AuthOverlay({ onAuthenticated }: AuthOverlayProps) {
     }
 
     return (
-        <div
-            style={{
-                position: "fixed",
-                inset: 0,
-                zIndex: 100,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: "rgba(0, 0, 0, 0.85)",
-            }}
-        >
-            <form
-                onSubmit={handleSubmit}
-                style={{
-                    width: "340px",
-                    padding: "24px",
-                    borderRadius: "12px",
-                    background: "#16161a",
-                    border: "1px solid #2b2b34",
-                    color: "#f8fafc",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "12px",
-                }}
-            >
-                <h2 style={{ margin: 0, fontSize: "18px" }}>
-                    {mode === "login" ? "Sign in to Workspace" : "Create Account"}
-                </h2>
+        <div className="auth-page">
+            <form className="auth-card" onSubmit={handleSubmit}>
+                <div className="auth-brand">
+                    <span className="auth-logo-dot" />
+                    <span>Collaborative Whiteboard</span>
+                </div>
 
-                <input
-                    type="text"
-                    placeholder="Username (e.g. alice)"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    required
-                    minLength={3}
-                    style={{
-                        padding: "10px",
-                        borderRadius: "8px",
-                        border: "1px solid #333",
-                        background: "#0e0e11",
-                        color: "#fff",
-                    }}
-                />
+                <h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1>
+                <p className="auth-subtitle">
+                    {mode === "login"
+                        ? "Sign in with your unique username to view and collaborate on boards."
+                        : "Choose a unique username (3-30 characters, letters, numbers, ., _, -)."}
+                </p>
 
-                <input
-                    type="password"
-                    placeholder="Password (min 6 chars)"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                    minLength={6}
-                    style={{
-                        padding: "10px",
-                        borderRadius: "8px",
-                        border: "1px solid #333",
-                        background: "#0e0e11",
-                        color: "#fff",
-                    }}
-                />
+                <label className="auth-field">
+                    <span>Username</span>
+                    <input
+                        type="text"
+                        placeholder="e.g. alice"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        required
+                        minLength={3}
+                        maxLength={30}
+                        autoFocus
+                    />
+                </label>
 
-                {error && (
-                    <div style={{ color: "#f87171", fontSize: "13px" }}>{error}</div>
-                )}
+                <label className="auth-field">
+                    <span>Password</span>
+                    <input
+                        type="password"
+                        placeholder="Minimum 6 characters"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                        minLength={6}
+                        maxLength={128}
+                    />
+                </label>
 
-                <button
-                    type="submit"
-                    disabled={loading}
-                    style={{
-                        padding: "10px",
-                        borderRadius: "8px",
-                        border: "none",
-                        background: "#6366f1",
-                        color: "#fff",
-                        cursor: "pointer",
-                        fontWeight: 600,
-                    }}
-                >
-                    {loading ? "Please wait..." : mode === "login" ? "Sign In" : "Sign Up"}
+                {error && <div className="auth-error">{error}</div>}
+
+                <button type="submit" className="auth-submit-btn" disabled={loading}>
+                    {loading
+                        ? "Please wait..."
+                        : mode === "login"
+                        ? "Sign In"
+                        : "Create Account"}
                 </button>
 
                 <button
                     type="button"
+                    className="auth-switch-btn"
                     onClick={() => {
                         setMode((m) => (m === "login" ? "signup" : "login"));
                         setError("");
-                    }}
-                    style={{
-                        background: "none",
-                        border: "none",
-                        color: "#94a3b8",
-                        cursor: "pointer",
-                        fontSize: "13px",
                     }}
                 >
                     {mode === "login"

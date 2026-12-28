@@ -1,7 +1,8 @@
 import mongoose from "mongoose";
-import Document from "../models/document.model.js";
+import Document, { getDocumentRole } from "../models/document.model.js";
 import User from "../models/user.model.js";
 import { publishDocumentUpdate } from "../config/redis.js";
+import { syncRoomCollaborator, syncRoomTitle } from "../websocket/websocketServer.js";
 
 function validId(id) {
     return mongoose.isValidObjectId(id);
@@ -22,13 +23,61 @@ function accessFilter(userId) {
     };
 }
 
+async function enrichDocuments(docs, currentUserId) {
+    const plainDocs = docs.map((d) =>
+        typeof d.toObject === "function" ? d.toObject({ flattenMaps: true }) : d
+    );
+
+    const userIds = new Set();
+    for (const d of plainDocs) {
+        if (d.ownerId && mongoose.isValidObjectId(d.ownerId)) {
+            userIds.add(d.ownerId);
+        }
+        for (const cId of d.collaborators || []) {
+            if (mongoose.isValidObjectId(cId)) {
+                userIds.add(cId);
+            }
+        }
+    }
+
+    const users = userIds.size > 0
+        ? await User.find({ _id: { $in: [...userIds] } }).select("_id username").lean()
+        : [];
+    const usernameById = new Map(users.map((u) => [u._id.toString(), u.username]));
+
+    return plainDocs.map((d) => {
+        const myRole = getDocumentRole(d, currentUserId);
+        const collaboratorDetails = (d.collaborators || []).map((cId) => {
+            const role = d.collaboratorRoles?.[cId] === "viewer" ? "viewer" : "editor";
+            return {
+                userId: cId,
+                username: usernameById.get(cId) || cId,
+                role
+            };
+        });
+
+        return {
+            ...d,
+            myRole,
+            ownerUsername: usernameById.get(d.ownerId) || d.ownerId,
+            collaboratorDetails,
+            shapesCount: Array.isArray(d.canvas?.shapes) ? d.canvas.shapes.length : 0
+        };
+    });
+}
+
+async function enrichDocument(doc, currentUserId) {
+    const [enriched] = await enrichDocuments([doc], currentUserId);
+    return enriched;
+}
+
 async function createDocument(req, res) {
     const document = await Document.create({
         title: req.body.title,
         ownerId: req.user.id
     });
 
-    return res.status(201).json(document);
+    return res.status(201).json(await enrichDocument(document, req.user.id));
 }
 
 async function listDocuments(req, res) {
@@ -36,7 +85,7 @@ async function listDocuments(req, res) {
         accessFilter(req.user.id)
     ).sort({ updatedAt: -1 });
 
-    return res.status(200).json(documents);
+    return res.status(200).json(await enrichDocuments(documents, req.user.id));
 }
 
 async function getDocument(req, res) {
@@ -55,7 +104,7 @@ async function getDocument(req, res) {
         return notFound(res);
     }
 
-    return res.status(200).json(document);
+    return res.status(200).json(await enrichDocument(document, req.user.id));
 }
 
 async function renameDocument(req, res) {
@@ -65,6 +114,22 @@ async function renameDocument(req, res) {
         });
     }
 
+    const existing = await Document.findOne({
+        _id: req.params.id,
+        ...accessFilter(req.user.id)
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    if (existing.ownerId !== req.user.id) {
+        return res.status(403).json({
+            error: "Only the document owner can rename this document"
+        });
+    }
+
+    const nextTitle = req.body.title.trim();
     const document = await Document.findOneAndUpdate(
         {
             _id: req.params.id,
@@ -72,7 +137,7 @@ async function renameDocument(req, res) {
         },
         {
             $set: {
-                title: req.body.title.trim()
+                title: nextTitle
             }
         },
         {
@@ -85,12 +150,16 @@ async function renameDocument(req, res) {
         return notFound(res);
     }
 
+    const docId = document._id.toString();
+    syncRoomTitle(docId, document.title);
+
     try {
-        await publishDocumentUpdate(document._id.toString(), {
+        await publishDocumentUpdate(docId, {
             source: "rest",
             userId: req.user.id,
             type: "document.renamed",
             payload: {
+                title: document.title,
                 shapesCount: document.canvas?.shapes?.length ?? 0,
                 updatedAt: document.updatedAt
             }
@@ -100,7 +169,7 @@ async function renameDocument(req, res) {
         console.error("Failed to publish document.renamed to Redis:", err.message);
     }
 
-    return res.status(200).json(document);
+    return res.status(200).json(await enrichDocument(document, req.user.id));
 }
 
 async function deleteDocument(req, res) {
@@ -110,14 +179,25 @@ async function deleteDocument(req, res) {
         });
     }
 
-    const document = await Document.findOneAndDelete({
+    const existing = await Document.findOne({
+        _id: req.params.id,
+        ...accessFilter(req.user.id)
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    if (existing.ownerId !== req.user.id) {
+        return res.status(403).json({
+            error: "Only the document owner can delete this document"
+        });
+    }
+
+    await Document.deleteOne({
         _id: req.params.id,
         ownerId: req.user.id
     });
-
-    if (!document) {
-        return notFound(res);
-    }
 
     return res.status(204).end();
 }
@@ -129,6 +209,21 @@ async function addCollaborator(req, res) {
         });
     }
 
+    const existing = await Document.findOne({
+        _id: req.params.id,
+        ...accessFilter(req.user.id)
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    if (existing.ownerId !== req.user.id) {
+        return res.status(403).json({
+            error: "Only the document owner can manage collaborators"
+        });
+    }
+
     const rawTarget = req.body?.userId || req.body?.username;
     if (typeof rawTarget !== "string" || rawTarget.trim().length === 0) {
         return res.status(400).json({
@@ -136,13 +231,28 @@ async function addCollaborator(req, res) {
         });
     }
 
-    const target = rawTarget.trim();
+    const role = req.body?.role ?? "editor";
+    if (role !== "editor" && role !== "viewer") {
+        return res.status(400).json({
+            error: "Role must be 'editor' or 'viewer'"
+        });
+    }
 
-    const targetUser = mongoose.isValidObjectId(target) ? await User.findById(target) : await User.findOne({ username: target.toLowerCase() });
+    const target = rawTarget.trim();
+    const targetUser = mongoose.isValidObjectId(target)
+        ? await User.findById(target)
+        : await User.findOne({ username: target.toLowerCase() });
 
     if (!targetUser) {
         return res.status(404).json({
             error: "Collaborator user not found"
+        });
+    }
+
+    const targetId = targetUser._id.toString();
+    if (targetId === req.user.id) {
+        return res.status(400).json({
+            error: "You are already the document owner"
         });
     }
 
@@ -153,7 +263,10 @@ async function addCollaborator(req, res) {
         },
         {
             $addToSet: {
-                collaborators: targetUser._id.toString()
+                collaborators: targetId
+            },
+            $set: {
+                [`collaboratorRoles.${targetId}`]: role
             }
         },
         {
@@ -165,7 +278,155 @@ async function addCollaborator(req, res) {
         return notFound(res);
     }
 
-    return res.status(200).json(document);
+    const docId = document._id.toString();
+    syncRoomCollaborator(docId, targetId, role);
+
+    try {
+        await publishDocumentUpdate(docId, {
+            source: "rest",
+            type: "collaborator.updated",
+            payload: {
+                userId: targetId,
+                role
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish collaborator.updated to Redis:", err.message);
+    }
+
+    return res.status(200).json(await enrichDocument(document, req.user.id));
+}
+
+async function updateCollaboratorRole(req, res) {
+    const { id, targetUserId } = req.params;
+    if (!validId(id)) {
+        return res.status(400).json({
+            error: "Invalid document ID"
+        });
+    }
+
+    const role = req.body?.role;
+    if (role !== "editor" && role !== "viewer") {
+        return res.status(400).json({
+            error: "Role must be 'editor' or 'viewer'"
+        });
+    }
+
+    const existing = await Document.findOne({
+        _id: id,
+        ...accessFilter(req.user.id)
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    if (existing.ownerId !== req.user.id) {
+        return res.status(403).json({
+            error: "Only the document owner can manage collaborators"
+        });
+    }
+
+    if (!existing.collaborators.includes(targetUserId)) {
+        return res.status(404).json({
+            error: "Collaborator not found on this document"
+        });
+    }
+
+    const document = await Document.findOneAndUpdate(
+        {
+            _id: id,
+            ownerId: req.user.id
+        },
+        {
+            $set: {
+                [`collaboratorRoles.${targetUserId}`]: role
+            }
+        },
+        {
+            returnDocument: "after"
+        }
+    );
+
+    const docId = document._id.toString();
+    syncRoomCollaborator(docId, targetUserId, role);
+
+    try {
+        await publishDocumentUpdate(docId, {
+            source: "rest",
+            type: "collaborator.updated",
+            payload: {
+                userId: targetUserId,
+                role
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish collaborator.updated to Redis:", err.message);
+    }
+
+    return res.status(200).json(await enrichDocument(document, req.user.id));
+}
+
+async function removeCollaborator(req, res) {
+    const { id, targetUserId } = req.params;
+    if (!validId(id)) {
+        return res.status(400).json({
+            error: "Invalid document ID"
+        });
+    }
+
+    const existing = await Document.findOne({
+        _id: id,
+        ...accessFilter(req.user.id)
+    });
+
+    if (!existing) {
+        return notFound(res);
+    }
+
+    if (existing.ownerId !== req.user.id) {
+        return res.status(403).json({
+            error: "Only the document owner can manage collaborators"
+        });
+    }
+
+    const document = await Document.findOneAndUpdate(
+        {
+            _id: id,
+            ownerId: req.user.id
+        },
+        {
+            $pull: {
+                collaborators: targetUserId
+            },
+            $unset: {
+                [`collaboratorRoles.${targetUserId}`]: ""
+            }
+        },
+        {
+            returnDocument: "after"
+        }
+    );
+
+    const docId = document._id.toString();
+    syncRoomCollaborator(docId, targetUserId, null);
+
+    try {
+        await publishDocumentUpdate(docId, {
+            source: "rest",
+            type: "collaborator.removed",
+            payload: {
+                userId: targetUserId
+            }
+        });
+    }
+    catch (err) {
+        console.error("Failed to publish collaborator.removed to Redis:", err.message);
+    }
+
+    return res.status(200).json(await enrichDocument(document, req.user.id));
 }
 
 export {
@@ -174,5 +435,7 @@ export {
     getDocument,
     renameDocument,
     deleteDocument,
-    addCollaborator
+    addCollaborator,
+    updateCollaboratorRole,
+    removeCollaborator
 };
