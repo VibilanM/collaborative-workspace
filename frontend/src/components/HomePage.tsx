@@ -80,8 +80,11 @@ export default function HomePage({
     return () => window.removeEventListener("pointerdown", closeMenus);
   }, [menuDocId]);
 
-  const ownedDocs = documents.filter((d) => d.myRole === "owner");
-  const sharedDocs = documents.filter((d) => d.myRole !== "owner");
+  const getEffectiveRole = (doc: DocumentSummary) =>
+    doc.myRole ?? (doc.ownerId === user.id ? "owner" : "editor");
+
+  const ownedDocs = documents.filter((d) => getEffectiveRole(d) === "owner");
+  const sharedDocs = documents.filter((d) => getEffectiveRole(d) !== "owner");
 
   const visibleDocs =
     filter === "owned"
@@ -267,9 +270,15 @@ export default function HomePage({
         ) : (
           <div className="doc-grid">
             {visibleDocs.map((doc) => {
-              const isShared = doc.myRole !== "owner";
-              const isOwner = doc.myRole === "owner";
+              const role = getEffectiveRole(doc);
+              const isShared = role !== "owner";
+              const isOwner = role === "owner";
               const isRenaming = renamingDocId === doc._id;
+              const collabCount =
+                doc.collaboratorDetails?.length ?? doc.collaborators?.length ?? 0;
+              const shapesCount =
+                doc.shapesCount ?? doc.canvas?.shapes?.length ?? 0;
+              const ownerLabel = doc.ownerUsername || doc.ownerId;
 
               return (
                 <div
@@ -285,11 +294,11 @@ export default function HomePage({
                 >
                   <div className="doc-card-top">
                     <span
-                      className={`doc-role-badge role-${doc.myRole}`}
+                      className={`doc-role-badge role-${role}`}
                     >
-                      {doc.myRole === "owner"
+                      {role === "owner"
                         ? "Owner"
-                        : doc.myRole === "editor"
+                        : role === "editor"
                         ? "Shared · Editor"
                         : "Shared · Viewer"}
                     </span>
@@ -395,19 +404,21 @@ export default function HomePage({
                   <div className="doc-card-meta">
                     <span>
                       {isShared
-                        ? `By @${doc.ownerUsername}`
-                        : `${doc.shapesCount} ${
-                            doc.shapesCount === 1 ? "shape" : "shapes"
+                        ? `By @${ownerLabel}`
+                        : `${shapesCount} ${
+                            shapesCount === 1 ? "shape" : "shapes"
                           }`}
                     </span>
-                    {doc.collaboratorDetails.length > 0 && (
+                    {collabCount > 0 && (
                       <span className="doc-collab-count">
                         <Users size={12} />
-                        {doc.collaboratorDetails.length}
+                        {collabCount}
                       </span>
                     )}
                     <span>
-                      {new Date(doc.updatedAt).toLocaleDateString()}
+                      {doc.updatedAt
+                        ? new Date(doc.updatedAt).toLocaleDateString()
+                        : ""}
                     </span>
                   </div>
                 </div>

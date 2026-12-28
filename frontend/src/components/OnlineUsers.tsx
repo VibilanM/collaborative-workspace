@@ -15,12 +15,16 @@ export default function OnlineUsers({ users, currentUserId }: OnlineUsersProps) 
         <p className="online-empty">No users online</p>
       ) : (
         <ul>
-          {users.map((user) => {
-            const label = user.username || user.userId;
+          {users.map((entry) => {
+            const userId = typeof entry === "string" ? entry : entry.userId;
+            const label =
+              typeof entry === "string"
+                ? entry
+                : entry.username || entry.userId;
             const color = getUserColor(label);
-            const isMe = user.userId === currentUserId;
+            const isMe = userId === currentUserId;
             return (
-              <li key={user.userId}>
+              <li key={userId}>
                 <span
                   className="online-indicator"
                   style={{

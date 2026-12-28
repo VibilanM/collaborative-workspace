@@ -24,7 +24,8 @@ export default function ShareModal({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const isOwner = document.myRole === "owner";
+  const isOwner = (document.myRole ?? "owner") === "owner";
+  const collaboratorDetails = document.collaboratorDetails ?? [];
 
   async function handleInvite(e: FormEvent) {
     e.preventDefault();
@@ -122,15 +123,15 @@ export default function ShareModal({
         <div className="share-members-list">
           <div className="share-member-row">
             <div>
-              <strong>@{document.ownerUsername}</strong>
+              <strong>@{document.ownerUsername || document.ownerId}</strong>
             </div>
             <span className="doc-role-badge role-owner">Owner</span>
           </div>
 
-          {document.collaboratorDetails.length === 0 ? (
+          {collaboratorDetails.length === 0 ? (
             <p className="share-empty">No collaborators yet.</p>
           ) : (
-            document.collaboratorDetails.map((collab) => (
+            collaboratorDetails.map((collab) => (
               <div key={collab.userId} className="share-member-row">
                 <span>@{collab.username}</span>
 

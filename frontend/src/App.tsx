@@ -1719,7 +1719,11 @@ export default function App() {
         onImportJson={handleImportJson}
         documentTitle={documentTitle}
         myRole={myRole}
-        collaboratorCount={activeDocument?.collaboratorDetails.length ?? 0}
+        collaboratorCount={
+          activeDocument?.collaboratorDetails?.length ??
+          activeDocument?.collaborators?.length ??
+          0
+        }
         connectionStatus={connectionStatus}
         reconnectAttempt={reconnectAttempt}
         wsMessage={wsMessage}
