@@ -13,6 +13,10 @@ const USER_KEY = "ws_auth_user";
 
 export function getApiUrl(): string {
     const params = new URLSearchParams(window.location.search);
+    const apiUrl = params.get("apiUrl");
+    if (apiUrl) {
+        return apiUrl;
+    }
     const port = params.get("apiPort") || params.get("wsPort");
     if (port) {
         return `http://localhost:${port}`;
